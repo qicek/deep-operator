@@ -1,0 +1,43 @@
+// Wartości startowe z założeń v0.9, §10. Do strojenia w testach.
+// Jednostki: odległość w polach, czas w ms, prędkość w polach/s.
+
+export const ROOM_COLS = 19;
+export const ROOM_ROWS = 10;
+export const WALL = 0.75; // grubość ściany w polach
+export const DOOR_WIDTH = 2;
+
+/** Statystyka 1–5 -> wartość. Indeks 0 nieużywany. */
+export const ARMOR_BY_STAT = [0, 80, 100, 150, 200, 250];
+export const SHIELD_BY_STAT = [0, 60, 80, 100, 120, 150];
+export const SPEED_BY_STAT = [0, 2, 2.75, 3.5, 4.25, 5];
+
+export type DroneStats = { P: number; T: number; Pr: number; O: number; Z: number };
+export const DRONES: Record<'scout' | 'colossus' | 'tinker', DroneStats> = {
+  scout: { P: 2, T: 3, Pr: 5, O: 2, Z: 3 },
+  colossus: { P: 5, T: 3, Pr: 1, O: 5, Z: 3 },
+  tinker: { P: 2, T: 4, Pr: 3, O: 2, Z: 5 },
+};
+
+export const DRONE_RADIUS = 0.4;
+
+export const BASIC_WEAPON = { damage: 5, rate: 4, speed: 12 };
+
+export const WELDER = {
+  hp: 20,
+  speed: 2,
+  range: 7,
+  fireEveryMs: 1500,
+  shotDamage: 6,
+  shotSpeed: 6,
+  radius: 0.4,
+};
+
+export const SCRAPER = {
+  hp: 15,
+  speed: 4,
+  radius: 0.35,
+};
+
+export const CONTACT_DAMAGE = 8;
+export const CONTACT_COOLDOWN_MS = 500;
+export const KNOCKBACK = 1;

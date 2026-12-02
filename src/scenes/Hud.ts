@@ -1,0 +1,150 @@
+import * as Phaser from 'phaser';
+import type { Layout } from '../logic/layout';
+import type { Vitals } from '../logic/damage';
+import type { Rect } from '../logic/types';
+import { inRect } from '../logic/types';
+
+export type ButtonId = 'menu' | 'goals' | 'map' | 'inventory' | 'grabber';
+
+type Button = { id: ButtonId; label: string; rect: Rect; enabled: boolean };
+
+const LEFT: [ButtonId, string][] = [
+  ['menu', 'MENU'],
+  ['goals', 'CELE'],
+  ['map', 'MAPA'],
+];
+const RIGHT: [ButtonId, string][] = [
+  ['inventory', 'EKWIP.'],
+  ['grabber', 'CHWYTAK'],
+];
+
+/** Paski pancerza i tarczy na górnej ścianie pokoju + przyciski boczne (zastępcze). */
+export class Hud {
+  private g: Phaser.GameObjects.Graphics;
+  private labels: Phaser.GameObjects.Text[] = [];
+  private buttons: Button[] = [];
+  private info: Phaser.GameObjects.Text;
+  private toast: Phaser.GameObjects.Text;
+  private toastUntil = 0;
+  private layout!: Layout;
+
+  constructor(private scene: Phaser.Scene) {
+    this.g = scene.add.graphics().setDepth(100);
+    this.info = scene.add.text(0, 0, '', { fontFamily: 'monospace', color: '#6fb7c4' }).setDepth(101);
+    this.toast = scene.add
+      .text(0, 0, '', { fontFamily: 'monospace', color: '#ffffff', backgroundColor: '#0b2a3a' })
+      .setDepth(102)
+      .setOrigin(0.5)
+      .setVisible(false);
+  }
+
+  /** Przelicza przyciski dla nowego układu; zwraca ich prostokąty (do blokowania drążków). */
+  relayout(layout: Layout): Rect[] {
+    this.layout = layout;
+    this.labels.forEach((l) => l.destroy());
+    this.labels = [];
+    this.buttons = [];
+    const t = layout.tile;
+    const size = t * 1.15;
+    const gap = t * 0.3;
+
+    if (layout.mode === 'phone') {
+      const place = (panel: Rect, items: [ButtonId, string][]) =>
+        items.forEach(([id, label], i) => {
+          const w = Math.min(panel.w - gap * 2, t * 1.6);
+          this.buttons.push({
+            id,
+            label,
+            enabled: id !== 'grabber',
+            rect: { x: panel.x + (panel.w - w) / 2, y: panel.y + gap + i * (size + gap), w, h: size },
+          });
+        });
+      place(layout.leftPanel!, LEFT);
+      place(layout.rightPanel!, RIGHT);
+    } else {
+      const bar = layout.topBar!;
+      const h = Math.min(bar.h - gap * 2, size);
+      const w = t * 1.6;
+      const y = bar.y + (bar.h - h) / 2;
+      LEFT.forEach(([id, label], i) =>
+        this.buttons.push({ id, label, enabled: true, rect: { x: bar.x + gap + i * (w + gap), y, w, h } }),
+      );
+      RIGHT.forEach(([id, label], i) =>
+        this.buttons.push({
+          id,
+          label,
+          enabled: id !== 'grabber',
+          rect: { x: bar.x + bar.w - (RIGHT.length - i) * (w + gap), y, w, h },
+        }),
+      );
+    }
+
+    const fontSize = `${Math.round(t * 0.26)}px`;
+    for (const b of this.buttons) {
+      this.labels.push(
+        this.scene.add
+          .text(b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2, b.label, {
+            fontFamily: 'monospace',
+            fontSize,
+            color: b.enabled ? '#bff6ff' : '#4d6670',
+          })
+          .setOrigin(0.5)
+          .setDepth(101),
+      );
+    }
+    this.info.setFontSize(Math.round(t * 0.22));
+    this.toast.setFontSize(Math.round(t * 0.3)).setPadding(t * 0.3, t * 0.15, t * 0.3, t * 0.15);
+    return this.buttons.map((b) => b.rect);
+  }
+
+  /** Zwraca id przycisku pod palcem albo null. */
+  hit(x: number, y: number): ButtonId | null {
+    const b = this.buttons.find((b) => inRect(b.rect, x, y));
+    return b ? b.id : null;
+  }
+
+  showToast(text: string, now: number) {
+    const r = this.layout.room;
+    this.toast.setText(text).setPosition(r.x + r.w / 2, r.y + r.h * 0.82).setVisible(true);
+    this.toastUntil = now + 1800;
+  }
+
+  draw(v: Vitals, infoText: string, now: number) {
+    const g = this.g;
+    const L = this.layout;
+    const t = L.tile;
+    g.clear();
+
+    // Paski na górnej ścianie, po lewej stronie (drzwi są na środku).
+    const x = L.floor.x;
+    const w = t * 6;
+    const h = t * 0.16;
+    const y1 = L.room.y + t * 0.16;
+    const y2 = y1 + h + t * 0.1;
+    const bar = (y: number, frac: number, color: number) => {
+      g.fillStyle(0x05101a, 0.9).fillRect(x, y, w, h);
+      g.fillStyle(color, 1).fillRect(x, y, w * Math.max(0, frac), h);
+      g.lineStyle(Math.max(1, t * 0.02), 0x6fb7c4, 0.6).strokeRect(x, y, w, h);
+    };
+    bar(y1, v.shield / v.maxShield, 0x3aa8ff);
+    bar(y2, v.armor / v.maxArmor, 0xff9a2e);
+
+    for (const b of this.buttons) {
+      g.fillStyle(0x0b2a3a, b.enabled ? 0.9 : 0.5).fillRoundedRect(b.rect.x, b.rect.y, b.rect.w, b.rect.h, t * 0.15);
+      g.lineStyle(Math.max(1, t * 0.03), b.enabled ? 0x2ee6d6 : 0x2a3e46, 1).strokeRoundedRect(
+        b.rect.x,
+        b.rect.y,
+        b.rect.w,
+        b.rect.h,
+        t * 0.15,
+      );
+    }
+
+    const infoPos = L.leftPanel
+      ? { x: L.leftPanel.x + t * 0.2, y: L.leftPanel.y + L.leftPanel.h - t * 0.9 }
+      : { x: L.floor.x, y: L.floor.y + L.floor.h + t * 0.12 };
+    this.info.setText(infoText).setPosition(infoPos.x, infoPos.y);
+
+    if (now > this.toastUntil) this.toast.setVisible(false);
+  }
+}
