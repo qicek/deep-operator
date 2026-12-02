@@ -61,6 +61,7 @@ export class MapOverlay {
       ['▣ pad (stuknij = teleport)', '#ffc24a'],
       ['◎ strefa celu', '#e04bff'],
       ['─ niezbadane wyjście', '#6fb7c4'],
+      ['□ wykryte radarem', '#2e8a96'],
     ];
     this.texts = legend.map(([text, color], i) =>
       this.scene.add.text(lx, this.area.y + t * 0.3 + i * t * 0.42, text, { fontFamily: 'monospace', fontSize: fs, color: color || '#ffffff', wordWrap: { width: legendW - t * 0.4 } }).setDepth(301),
@@ -104,7 +105,7 @@ export class MapOverlay {
     return { kind: 'teleport', roomId: room.id };
   }
 
-  draw(now: number, run: RunState, map: FloorMap, t: number) {
+  draw(now: number, run: RunState, map: FloorMap, t: number, radar: { radar: number; radarEnemies: boolean } = { radar: 0, radarEnemies: false }) {
     if (!this.open) return;
     const g = this.g;
     const c = this.cell;
@@ -148,8 +149,21 @@ export class MapOverlay {
       }
     }
 
-    // Pokoje.
+    // Radar: pokoje wokół bieżącego (zarysy), wersja unikatowa pokazuje też liczbę wrogów w sąsiednich.
     const size = c * 0.68;
+    if (radar.radar > 0) {
+      for (const r of map.rooms) {
+        if (visited.has(r.id)) continue;
+        if (Math.max(Math.abs(r.gx - cur.gx), Math.abs(r.gy - cur.gy)) > radar.radar) continue;
+        const p = this.center(r);
+        g.lineStyle(Math.max(1, c * 0.03), 0x2e8a96, 0.7).strokeRoundedRect(p.x - size / 2, p.y - size / 2, size, size, size * 0.22);
+        if (radar.radarEnemies && Math.abs(r.gx - cur.gx) + Math.abs(r.gy - cur.gy) === 1 && !run.cleared.includes(r.id)) {
+          const n = r.spawn.length;
+          for (let i = 0; i < n; i++) g.fillStyle(0xff3355, 1).fillCircle(p.x - size * 0.3 + (i % 3) * size * 0.3, p.y - size * 0.15 + Math.floor(i / 3) * size * 0.3, c * 0.05);
+        }
+      }
+    }
+
     for (const r of map.rooms) {
       if (!visited.has(r.id)) continue;
       const p = this.center(r);

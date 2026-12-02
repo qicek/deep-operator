@@ -1,9 +1,15 @@
+import { starterGear, type Gear } from './gear';
+import type { Item } from './items';
 import { distancesFrom, type FloorMap } from './mapgen';
+
+export type Drop = { item: Item; x: number; y: number };
 
 /** Stan przebiegu podrozdziału — w całości zapisywany po każdym pokoju. */
 export type RunState = {
-  version: 1;
+  version: 2;
   seed: string;
+  /** Numer kolejnej mapy (podrozdziału) w tym przejściu — od niego zależą P2/P3. */
+  subchapter: number;
   roomId: number;
   visited: number[];
   /** Wyczyszczone pokoje w kolejności czyszczenia. */
@@ -18,6 +24,14 @@ export type RunState = {
   /** EXP w obrębie bieżącego poziomu. */
   xp: number;
   completed: boolean;
+  gear: Gear;
+  kills: number;
+  /** Stan pancerza i tarczy (null = pełne). */
+  armor: number | null;
+  shield: number | null;
+  chargesUsed: number;
+  /** Niepodniesiony łup w pokojach. */
+  drops: Record<number, Drop[]>;
 };
 
 export const ROOM_CLEAR_XP = 5;
@@ -28,8 +42,9 @@ export const RETAKE_ON_FALL = 1;
 
 export function newRun(map: FloorMap): RunState {
   return {
-    version: 1,
+    version: 2,
     seed: map.seed,
+    subchapter: 1,
     roomId: map.startId,
     visited: [map.startId],
     cleared: [map.startId],
@@ -40,7 +55,42 @@ export function newRun(map: FloorMap): RunState {
     level: 1,
     xp: 0,
     completed: false,
+    gear: starterGear(),
+    kills: 0,
+    armor: null,
+    shield: null,
+    chargesUsed: 0,
+    drops: {},
   };
+}
+
+/** Kolejna mapa: poziom, EXP, gotówka, ekwipunek i stan drona przechodzą dalej. */
+export function nextRun(map: FloorMap, prev: RunState): RunState {
+  return {
+    ...newRun(map),
+    subchapter: prev.subchapter + 1,
+    cash: prev.cash,
+    level: prev.level,
+    xp: prev.xp,
+    gear: prev.gear,
+    kills: prev.kills,
+    armor: prev.armor,
+    shield: prev.shield,
+  };
+}
+
+// Efekty poziomu gracza (założenia §8, §10).
+export const damageMult = (level: number) => 1 + 0.03 * (level - 1);
+export const shieldMult = (level: number) => 1 + 0.04 * (level - 1);
+export const pickupRadius = (level: number) => Math.min(2, 1 + 0.1 * (level - 1));
+
+export function addDrop(s: RunState, roomId: number, d: Drop): RunState {
+  return { ...s, drops: { ...s.drops, [roomId]: [...(s.drops[roomId] ?? []), d] } };
+}
+
+export function removeDrop(s: RunState, roomId: number, index: number): RunState {
+  const list = (s.drops[roomId] ?? []).filter((_, i) => i !== index);
+  return { ...s, drops: { ...s.drops, [roomId]: list } };
 }
 
 /** EXP potrzebne do awansu z poziomu `level`: 100, potem +15% na każdy poziom. */
@@ -120,6 +170,10 @@ export function onDeath(
       cleared: s.cleared.filter((id) => !retakenIds.includes(id)),
       retaken: [...s.retaken.filter((id) => !retakenIds.includes(id)), ...retakenIds],
       roomId: respawnId,
+      // Naprawa drona po zniszczeniu: pełny pancerz i tarcza, ładunki odnowione.
+      armor: null,
+      shield: null,
+      chargesUsed: 0,
     },
     respawnId,
     cashLost,

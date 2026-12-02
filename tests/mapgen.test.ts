@@ -35,11 +35,11 @@ describe('generateFloor', () => {
       expect(distancesFrom(m.rooms, 0).every((d) => Number.isFinite(d))).toBe(true);
       // Start bez wrogów, cel = najdalszy pokój, 3 pady (nie start, nie cel).
       expect(m.rooms[0].spawn).toHaveLength(0);
-      const maxDepth = Math.max(...m.rooms.map((r) => r.depth));
-      expect(m.rooms[m.goalId].depth).toBe(maxDepth);
+      // Do celu trzeba przejść co najmniej ok. 70% pokoi.
+      expect(m.rooms[m.goalId].depth + 1).toBeGreaterThanOrEqual(Math.floor(0.7 * 25));
       const pads = m.rooms.filter((r) => r.pad);
       expect(pads.length).toBe(3);
-      expect(pads.every((r) => r.id !== 0 && !r.goal)).toBe(true);
+      expect(pads.every((r) => r.id !== 0 && !r.goal && r.depth >= 4 && r.padPos)).toBe(true);
       // Wrogowie nie stoją przy drzwiach.
       for (const r of m.rooms) expect(r.spawn.length).toBeLessThanOrEqual(6);
     });

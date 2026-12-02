@@ -37,12 +37,28 @@ describe('Skrobak', () => {
 });
 
 describe('kontakt', () => {
-  it('8 obrażeń, najwyżej co 0,5 s, odrzut o 1 pole', () => {
-    const e = spawnEnemy('scraper', { x: 0.5, y: 0 });
+  it('8 obrażeń, najwyżej co 0,5 s; Spawacz (średni) odrzucony o 1 pole', () => {
+    const e = spawnEnemy('welder', { x: 0.5, y: 0 });
     const a = onContact(e, player, 1000);
     expect(a.damage).toBe(8);
     expect(a.e.pos.x).toBeCloseTo(1.5);
     expect(onContact(a.e, player, 1200).damage).toBe(0);
     expect(onContact(a.e, player, 1500).damage).toBe(8);
+  });
+
+  it('Skrobak (lekki) odrzucony o 2 pola i wybucha przy 3. uderzeniu', () => {
+    let e = spawnEnemy('scraper', { x: 0.5, y: 0 });
+    const a = onContact(e, player, 1000);
+    expect(a.e.pos.x).toBeCloseTo(2.5);
+    e = onContact(a.e, player, 2000).e;
+    const c = onContact(e, player, 3000);
+    expect(c.exploded).toBe(true);
+    expect(c.damage).toBe(14);
+    expect(c.e.hp).toBe(0);
+  });
+
+  it('pierwsze roboty są mniejsze od drona', () => {
+    expect(spawnEnemy('welder', player).radius).toBeLessThan(0.4);
+    expect(spawnEnemy('scraper', player).radius).toBeLessThan(spawnEnemy('welder', player).radius);
   });
 });

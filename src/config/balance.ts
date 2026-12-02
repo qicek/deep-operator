@@ -22,20 +22,31 @@ export const DRONE_RADIUS = 0.4;
 
 export const BASIC_WEAPON = { damage: 5, rate: 4, speed: 12 };
 
+/** Waga wroga: decyduje o odrzucie, zamrożeniu i spowolnieniu. */
+export type Weight = 'L' | 'S' | 'C';
+/** Odrzut po kontakcie z dronem (w polach) zależny od wagi. */
+export const KNOCKBACK_BY_WEIGHT: Record<Weight, number> = { L: 2, S: 1, C: 0.5 };
+
+// Pierwsze roboty AI są mniejsze od drona (promień drona 0,4 pola).
 export const WELDER = {
+  weight: 'S' as Weight,
   hp: 20,
   speed: 2,
   range: 7,
   fireEveryMs: 2200,
   shotDamage: 6,
   shotSpeed: 5,
-  radius: 0.4,
+  radius: 0.3,
 };
 
 export const SCRAPER = {
+  weight: 'L' as Weight,
   hp: 15,
   speed: 4,
-  radius: 0.35,
+  radius: 0.22,
+  /** Przy którym uderzeniu w drona Skrobak wybucha. */
+  explodeOnContact: 3,
+  explosionDamage: 14,
 };
 
 /** Gotówka wypadająca z wroga (zbierana automatycznie po wyczyszczeniu pokoju). */
@@ -43,4 +54,3 @@ export const CASH_DROP = { welder: 10, scraper: 6 };
 
 export const CONTACT_DAMAGE = 8;
 export const CONTACT_COOLDOWN_MS = 500;
-export const KNOCKBACK = 1;

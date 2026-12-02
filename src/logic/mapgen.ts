@@ -12,7 +12,11 @@ export type MapRoom = {
   /** Odległość od startu (liczba przejść). */
   depth: number;
   pad: boolean;
+  /** Miejsce padu w pokoju (w polach), gdy `pad`. */
+  padPos: { x: number; y: number } | null;
   goal: boolean;
+  /** Pokój na głównej ścieżce start → cel. */
+  spine: boolean;
   spawn: [EnemyKind, number, number][];
 };
 
@@ -22,7 +26,10 @@ export const STEP: Record<Side, [number, number]> = { n: [0, -1], s: [0, 1], e: 
 const SIDES: Side[] = ['n', 'e', 's', 'w'];
 const OPP: Record<Side, Side> = { n: 's', s: 'n', e: 'w', w: 'e' };
 
-export type GenOptions = { rooms?: number; pads?: number; loops?: number };
+export type GenOptions = { rooms?: number; pads?: number; loops?: number; spineShare?: number };
+
+/** Najmniejsza odległość (w pokojach) pierwszego padu od startu. */
+export const MIN_PAD_DEPTH = 4;
 
 /**
  * Losuje mapę podrozdziału: pokoje na siatce, połączone tylko poziomo/pionowo.
@@ -32,12 +39,14 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
   const count = opts.rooms ?? 25;
   const padCount = opts.pads ?? 3;
   const loopChance = opts.loops ?? 0.12;
+  // Główna ścieżka obejmuje ok. 75% pokoi — żeby dojść do celu, trzeba je przejść.
+  const spineLen = Math.max(2, Math.round(count * (opts.spineShare ?? 0.75)));
   const rng = makeRng(seed);
 
   const key = (x: number, y: number) => `${x},${y}`;
-  const byPos = new Map<string, MapRoom>();
-  const rooms: MapRoom[] = [];
-  const add = (gx: number, gy: number): MapRoom => {
+  let byPos = new Map<string, MapRoom>();
+  let rooms: MapRoom[] = [];
+  const add = (gx: number, gy: number, spine: boolean): MapRoom => {
     const r: MapRoom = {
       id: rooms.length,
       gx,
@@ -45,7 +54,9 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
       doors: { n: false, e: false, s: false, w: false },
       depth: 0,
       pad: false,
+      padPos: null,
       goal: false,
+      spine,
       spawn: [],
     };
     rooms.push(r);
@@ -57,58 +68,108 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
     b.doors[OPP[side]] = true;
   };
 
-  // Drzewo rozrastające się od startu — mapa zawsze spójna.
-  add(0, 0);
-  while (rooms.length < count) {
-    // Preferuj pokoje z małą liczbą drzwi: mapa rośnie w korytarze i odnogi, nie w zbitą kratę.
-    const base = pick(rng, rooms.filter((r) => SIDES.filter((s) => r.doors[s]).length < 3));
+  // 1. Główna ścieżka: błądzenie bez powrotów, które nie dotyka wcześniejszych pokoi ścieżki
+  //    (żadnych skrótów). Przy ślepym zaułku zaczynamy od nowa.
+  for (let attempt = 0; ; attempt++) {
+    rooms = [];
+    byPos = new Map();
+    let cur = add(0, 0, true);
+    let stuck = false;
+    while (rooms.length < spineLen) {
+      const options = SIDES.filter((s) => {
+        const nx = cur.gx + STEP[s][0];
+        const ny = cur.gy + STEP[s][1];
+        if (byPos.has(key(nx, ny))) return false;
+        // Nowy pokój nie może sąsiadować z innym pokojem ścieżki niż bieżący.
+        return SIDES.every((t) => {
+          const o = byPos.get(key(nx + STEP[t][0], ny + STEP[t][1]));
+          return !o || o === cur || attempt > 50;
+        });
+      });
+      if (!options.length) {
+        stuck = true;
+        break;
+      }
+      const side = pick(rng, options);
+      const next = add(cur.gx + STEP[side][0], cur.gy + STEP[side][1], true);
+      link(cur, side, next);
+      cur = next;
+    }
+    if (!stuck) break;
+  }
+  const goal = rooms[rooms.length - 1];
+  goal.goal = true;
+
+  // 2. Odnogi (sekrety, łup) doczepione do ścieżki i do siebie — nie do celu.
+  let guard = 0;
+  while (rooms.length < count && guard++ < 10000) {
+    const bases = rooms.filter((r) => !r.goal && SIDES.filter((s) => r.doors[s]).length < 3);
+    const base = pick(rng, bases);
     const side = pick(rng, SIDES);
-    const [dx, dy] = STEP[side];
-    const nx = base.gx + dx;
-    const ny = base.gy + dy;
+    const nx = base.gx + STEP[side][0];
+    const ny = base.gy + STEP[side][1];
     if (byPos.has(key(nx, ny))) continue;
-    const room = add(nx, ny);
-    link(base, side, room);
+    link(base, side, add(nx, ny, false));
   }
 
-  // Kilka pętli: dodatkowe drzwi między sąsiadującymi pokojami.
+  // 3. Kilka pętli, ale tylko takich, które nie skracają drogi do celu.
+  const goalDepth = () => distancesFrom(rooms, 0)[goal.id];
+  const fullDepth = goalDepth();
   for (const r of rooms) {
     for (const side of ['e', 's'] as Side[]) {
-      const [dx, dy] = STEP[side];
-      const other = byPos.get(key(r.gx + dx, r.gy + dy));
-      if (other && !r.doors[side] && rng() < loopChance) link(r, side, other);
+      const other = byPos.get(key(r.gx + STEP[side][0], r.gy + STEP[side][1]));
+      if (!other || r.doors[side] || r.goal || other.goal || rng() >= loopChance) continue;
+      link(r, side, other);
+      if (goalDepth() < fullDepth) {
+        r.doors[side] = false;
+        other.doors[OPP[side]] = false;
+      }
     }
   }
 
-  // Odległości od startu (BFS po drzwiach).
   const depth = distancesFrom(rooms, 0);
   rooms.forEach((r) => (r.depth = depth[r.id]));
 
-  // Cel = najdalszy pokój; pady rozłożone po drodze (ok. 1/4, 2/4, 3/4 głębokości).
-  const maxDepth = Math.max(...depth);
-  const goal = rooms.reduce((a, b) => (b.depth > a.depth ? b : a));
-  goal.goal = true;
+  // 4. Pady na głównej ścieżce (ok. 1/4, 2/4, 3/4), najchętniej na skrzyżowaniach,
+  //    nie wcześniej niż MIN_PAD_DEPTH pokoi od startu i z dala od siebie.
+  const spine = rooms.filter((r) => r.spine && !r.goal);
   for (let i = 1; i <= padCount; i++) {
-    const target = Math.round((maxDepth * i) / (padCount + 1));
-    // Pady rozstawione: nie bliżej niż 3 pola mapy od innego padu (jeśli się da).
-    const pads = rooms.filter((r) => r.pad);
-    const spread = (r: MapRoom) => pads.every((p) => Math.abs(p.gx - r.gx) + Math.abs(p.gy - r.gy) >= 3);
-    const free = rooms.filter((r) => !r.pad && !r.goal && r.id !== 0);
-    const nearAll = free.filter((r) => Math.abs(r.depth - target) <= 1);
-    const near = nearAll.filter(spread).length ? nearAll.filter(spread) : nearAll;
-    const chosen = near.length
-      ? pick(rng, near)
-      : free.reduce((a, b) => (Math.abs(b.depth - target) < Math.abs(a.depth - target) ? b : a), free[0]);
-    if (chosen) chosen.pad = true;
+    const target = Math.max(MIN_PAD_DEPTH, Math.round((spineLen * i) / (padCount + 1)));
+    const placed = rooms.filter((r) => r.pad);
+    const ok = (r: MapRoom) =>
+      !r.pad && r.depth >= MIN_PAD_DEPTH && placed.every((p) => Math.abs(p.gx - r.gx) + Math.abs(p.gy - r.gy) >= 3);
+    const near = spine.filter((r) => ok(r) && Math.abs(r.depth - target) <= 2);
+    const junctions = near.filter((r) => SIDES.filter((s) => r.doors[s]).length >= 3);
+    const pool = junctions.length ? junctions : near.length ? near : spine.filter(ok);
+    if (!pool.length) continue;
+    const chosen = pool.reduce((a, b) => (Math.abs(b.depth - target) < Math.abs(a.depth - target) ? b : a));
+    chosen.pad = true;
+    chosen.padPos = padSpot(rng, chosen);
   }
 
   // Wrogowie: więcej w dalszych pokojach.
+  const maxDepth = Math.max(...depth);
   for (const r of rooms) {
     if (r.id === 0) continue;
     r.spawn = spawnFor(rng, r, maxDepth);
   }
 
   return { seed, rooms, startId: 0, goalId: goal.id };
+}
+
+/** Miejsce padu: z dala od drzwi i nie zawsze na środku pokoju. */
+function padSpot(rng: Rng, r: MapRoom) {
+  const spots = [
+    { x: 4, y: 2.5 },
+    { x: 15, y: 2.5 },
+    { x: 4, y: 7.5 },
+    { x: 15, y: 7.5 },
+    { x: 9.5, y: 2.5 },
+    { x: 9.5, y: 7.5 },
+  ];
+  const doors = (Object.keys(r.doors) as Side[]).filter((s) => r.doors[s]).map(doorPoint);
+  const free = spots.filter((p) => doors.every((d) => Math.hypot(d.x - p.x, d.y - p.y) >= 3.5));
+  return pick(rng, free.length ? free : spots);
 }
 
 function spawnFor(rng: Rng, r: MapRoom, maxDepth: number): [EnemyKind, number, number][] {
@@ -123,6 +184,7 @@ function spawnFor(rng: Rng, r: MapRoom, maxDepth: number): [EnemyKind, number, n
     const x = randInt(rng, 20, (ROOM_COLS - 2) * 10) / 10;
     const y = randInt(rng, 15, (ROOM_ROWS - 1.5) * 10) / 10;
     if (entries.some((p) => Math.hypot(p.x - x, p.y - y) < 4)) continue;
+    if (r.padPos && Math.hypot(r.padPos.x - x, r.padPos.y - y) < 2.5) continue;
     if (out.some(([, ox, oy]) => Math.hypot(ox - x, oy - y) < 1.5)) continue;
     out.push([rng() < 0.6 ? 'welder' : 'scraper', x, y]);
   }

@@ -88,7 +88,22 @@ describe('postęp', () => {
     expect(loadRun(store)).toEqual(s);
     clearRun(store);
     expect(loadRun(store)).toBeNull();
-    store.setItem('deep-operator/run/v1', '{zepsute');
+    store.setItem('deep-operator/run/v2', '{zepsute');
     expect(loadRun(store)).toBeNull();
+  });
+});
+
+describe('kolejna mapa i poziom', () => {
+  it('ekwipunek, poziom i gotówka przechodzą na kolejną mapę', async () => {
+    const { nextRun, damageMult, pickupRadius } = await import('../src/logic/progress');
+    const s = { ...newRun(map), cash: 99, level: 4, subchapter: 1 };
+    const n = nextRun(generateFloor('next'), s);
+    expect(n.subchapter).toBe(2);
+    expect(n.cash).toBe(99);
+    expect(n.gear).toBe(s.gear);
+    expect(damageMult(1)).toBe(1);
+    expect(damageMult(11)).toBeCloseTo(1.3);
+    expect(pickupRadius(1)).toBe(1);
+    expect(pickupRadius(30)).toBe(2);
   });
 });
