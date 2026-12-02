@@ -51,7 +51,8 @@ export class Hud {
     if (layout.mode === 'phone') {
       const place = (panel: Rect, items: [ButtonId, string][]) =>
         items.forEach(([id, label], i) => {
-          const w = Math.min(panel.w - gap * 2, t * 1.25);
+          const margin = t * 0.08;
+          const w = Math.min(panel.w - margin * 2, t * 1.25);
           this.buttons.push({
             id,
             label,
@@ -79,7 +80,7 @@ export class Hud {
       );
     }
 
-    const fontSize = `${Math.round(t * 0.2)}px`;
+    const fontSize = `${Math.round(t * 0.18)}px`;
     for (const b of this.buttons) {
       this.labels.push(
         this.scene.add
@@ -140,9 +141,7 @@ export class Hud {
       );
     }
 
-    const infoPos = L.leftPanel
-      ? { x: L.leftPanel.x + t * 0.2, y: L.leftPanel.y + L.leftPanel.h - t * 1.2 }
-      : { x: L.floor.x, y: L.floor.y + L.floor.h + t * 0.12 };
+    const infoPos = { x: L.floor.x, y: L.floor.y + L.floor.h + t * 0.22 };
     this.info.setText(infoText).setPosition(infoPos.x, infoPos.y);
 
     if (now > this.toastUntil) this.toast.setVisible(false);

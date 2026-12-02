@@ -159,11 +159,10 @@ export class RoomScene extends Phaser.Scene {
 
     // Lampy w ścianach.
     g.fillStyle(0xffd27a, 0.9);
-    // Na górnej ścianie po lewej są paski HUD, więc tam bez lamp.
-    for (const lx of [2, 6, 13, 17]) {
+    // Lewe części górnej i dolnej ściany zajmują paski HUD i opis testowy, więc tam bez lamp.
+    for (const lx of [13, 17]) {
       const bottom = this.px({ x: lx, y: ROOM_ROWS + WALL / 2 });
       g.fillRect(bottom.x - t * 0.3, bottom.y - t * 0.05, t * 0.6, t * 0.1);
-      if (lx < 10) continue;
       const top = this.px({ x: lx, y: -WALL / 2 });
       g.fillRect(top.x - t * 0.3, top.y - t * 0.05, t * 0.6, t * 0.1);
     }
@@ -526,7 +525,7 @@ export class RoomScene extends Phaser.Scene {
     this.droneG.setVisible(!this.deadUntil);
 
     const def = ROOMS[this.roomIndex];
-    const info = `M1 · pokój ${def.name}\nwrogowie: ${this.roomState.remaining}\ngotówka: ${this.cash} $`;
+    const info = `M1 · pokój ${def.name} · wrogowie: ${this.roomState.remaining} · gotówka: ${this.cash} $`;
     this.hud.draw(this.vitals, info, now);
   }
 }
