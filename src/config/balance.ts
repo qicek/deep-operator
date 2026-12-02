@@ -26,9 +26,9 @@ export const WELDER = {
   hp: 20,
   speed: 2,
   range: 7,
-  fireEveryMs: 1500,
+  fireEveryMs: 2200,
   shotDamage: 6,
-  shotSpeed: 6,
+  shotSpeed: 5,
   radius: 0.4,
 };
 
@@ -37,6 +37,9 @@ export const SCRAPER = {
   speed: 4,
   radius: 0.35,
 };
+
+/** Gotówka wypadająca z wroga (zbierana automatycznie po wyczyszczeniu pokoju). */
+export const CASH_DROP = { welder: 10, scraper: 6 };
 
 export const CONTACT_DAMAGE = 8;
 export const CONTACT_COOLDOWN_MS = 500;

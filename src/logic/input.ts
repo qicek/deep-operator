@@ -60,6 +60,11 @@ export class TwinStick {
     return this.aimStick ? this.vector(this.aimStick) : null;
   }
 
+  /** Prawy kciuk dotyka ekranu (także bez wychylenia — wtedy strzał w kierunku drona). */
+  get aimHeld(): boolean {
+    return this.aimStick !== null;
+  }
+
   /** Do rysowania drążków. */
   get sticks() {
     return { move: this.moveStick, aim: this.aimStick, radius: this.radius };

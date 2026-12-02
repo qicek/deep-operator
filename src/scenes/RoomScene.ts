@@ -1,5 +1,5 @@
 import * as Phaser from 'phaser';
-import { DRONE_RADIUS, DRONES, ROOM_COLS, ROOM_ROWS, SPEED_BY_STAT, WALL } from '../config/balance';
+import { CASH_DROP, DRONE_RADIUS, DRONES, ROOM_COLS, ROOM_ROWS, SPEED_BY_STAT, WALL } from '../config/balance';
 import { applyDamage, isDestroyed, vitalsFor, type Vitals } from '../logic/damage';
 import { hitEnemy, onContact, spawnEnemy, stepEnemy, type Enemy, type EnemyKind } from '../logic/enemies';
 import { TwinStick } from '../logic/input';
@@ -13,6 +13,7 @@ import { readSafeInsets } from './safeArea';
 
 type Shot = { pos: Vec; vel: Vec; damage: number; enemy: boolean };
 type Scrap = { pos: Vec; rot: number; size: number };
+type Coin = { pos: Vec; value: number };
 type RoomDef = { name: string; neighbors: Neighbors; spawn: [EnemyKind, number, number][] };
 
 const NONE: Neighbors = { n: false, e: false, s: false, w: false };
@@ -53,7 +54,7 @@ const C = {
   droneDark: 0x15505a,
   enemy: 0x5a4a42,
   eye: 0xff2a3d,
-  scrap: 0x6b7178,
+  scrap: 0x4a5056,
 };
 
 export class RoomScene extends Phaser.Scene {
@@ -72,6 +73,8 @@ export class RoomScene extends Phaser.Scene {
   private enemies: Enemy[] = [];
   private shots: Shot[] = [];
   private scrap: Scrap[] = [];
+  private coins: Coin[] = [];
+  private cash = 0;
 
   private stats = DRONES.scout;
   private speed = SPEED_BY_STAT[DRONES.scout.Pr];
@@ -82,7 +85,6 @@ export class RoomScene extends Phaser.Scene {
   private hurtUntil = 0;
   private deadUntil = 0;
   private lastLocked = true;
-  private wentFullscreen = false;
 
   constructor() {
     super('room');
@@ -202,6 +204,7 @@ export class RoomScene extends Phaser.Scene {
     this.roomState = new RoomState(this.enemies.length);
     this.shots = [];
     this.scrap = [];
+    this.coins = [];
     // Dron pojawia się przy drzwiach po przeciwnej stronie.
     const entry: Record<Side, Vec> = {
       w: { x: 0.8, y: ROOM_ROWS / 2 },
@@ -215,6 +218,7 @@ export class RoomScene extends Phaser.Scene {
 
   private restart() {
     this.cleared.clear();
+    this.cash = 0;
     this.vitals = vitalsFor(this.stats);
     this.enterRoom(0, null);
   }
@@ -222,7 +226,6 @@ export class RoomScene extends Phaser.Scene {
   // ---------- wejście ----------
 
   private onDown(p: Phaser.Input.Pointer) {
-    this.tryFullscreen();
     const id = this.hud.hit(p.x, p.y);
     if (id) {
       const msg = id === 'grabber' ? 'Chwytak jeszcze nie odzyskany' : 'Dostępne w kolejnych wersjach';
@@ -230,15 +233,6 @@ export class RoomScene extends Phaser.Scene {
       return;
     }
     this.sticks.pointerDown(p.id, p.x, p.y);
-  }
-
-  private tryFullscreen() {
-    if (this.wentFullscreen || !('ontouchstart' in window)) return;
-    this.wentFullscreen = true;
-    const el = document.documentElement;
-    el.requestFullscreen?.()
-      .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
-      .catch(() => {});
   }
 
   // ---------- pętla gry ----------
@@ -276,6 +270,7 @@ export class RoomScene extends Phaser.Scene {
       if (!this.roomState.doorsLocked) this.cleared.add(this.roomIndex);
       this.drawStatic();
     }
+    this.collectCash(dt);
     this.checkExit();
 
     if (isDestroyed(this.vitals)) {
@@ -334,7 +329,10 @@ export class RoomScene extends Phaser.Scene {
   }
 
   private fire(now: number) {
-    const shot = this.weapon.tryFire(now, this.sticks.aimVec);
+    // Sam dotyk prawej połowy (bez przeciągnięcia) strzela w kierunku, w który patrzy dron.
+    let aim = this.sticks.aimHeld ? this.sticks.aimVec : null;
+    if (aim && aim.x === 0 && aim.y === 0) aim = { x: Math.cos(this.facing), y: Math.sin(this.facing) };
+    const shot = this.weapon.tryFire(now, aim);
     if (!shot) return;
     const start = { x: this.pos.x + shot.dir.x * 0.5, y: this.pos.y + shot.dir.y * 0.5 };
     this.shots.push({ pos: start, vel: { x: shot.dir.x * shot.speed, y: shot.dir.y * shot.speed }, damage: shot.damage, enemy: false });
@@ -400,6 +398,10 @@ export class RoomScene extends Phaser.Scene {
           if (e.hp <= 0) {
             this.enemies.splice(idx, 1);
             this.roomState.onEnemyDestroyed();
+            this.coins.push({
+              pos: { x: e.pos.x + (Math.random() - 0.5) * 0.4, y: e.pos.y + (Math.random() - 0.5) * 0.4 },
+              value: CASH_DROP[e.kind],
+            });
             for (let i = 0; i < 3; i++) {
               this.scrap.push({
                 pos: { x: e.pos.x + (Math.random() - 0.5) * 0.6, y: e.pos.y + (Math.random() - 0.5) * 0.6 },
@@ -418,6 +420,35 @@ export class RoomScene extends Phaser.Scene {
     this.shots = keep;
   }
 
+  /** Po wyczyszczeniu pokoju gotówka sama leci do drona. */
+  private collectCash(dt: number) {
+    if (this.roomState.doorsLocked || this.coins.length === 0) return;
+    const k = (14 * dt) / 1000;
+    const left: Coin[] = [];
+    for (const c of this.coins) {
+      const d = vdist(c.pos, this.pos);
+      if (d < 0.3) {
+        this.cash += c.value;
+        this.popup(`+${c.value} $`);
+        continue;
+      }
+      c.pos.x += ((this.pos.x - c.pos.x) / d) * Math.min(k, d);
+      c.pos.y += ((this.pos.y - c.pos.y) / d) * Math.min(k, d);
+      left.push(c);
+    }
+    this.coins = left;
+  }
+
+  private popup(text: string) {
+    const t = this.layout.tile;
+    const p = this.px(this.pos);
+    const label = this.add
+      .text(p.x, p.y - t * 0.6, text, { fontFamily: 'monospace', fontSize: `${Math.round(t * 0.32)}px`, color: '#ffc24a' })
+      .setOrigin(0.5)
+      .setDepth(150);
+    this.tweens.add({ targets: label, y: p.y - t * 1.4, alpha: 0, duration: 900, onComplete: () => label.destroy() });
+  }
+
   private hurt(dmg: number, now: number) {
     this.vitals = applyDamage(this.vitals, dmg);
     this.hurtUntil = now + 120;
@@ -431,10 +462,18 @@ export class RoomScene extends Phaser.Scene {
     g.clear();
 
     // Złom: matowy, szary, bez świecenia.
-    g.fillStyle(C.scrap, 1);
+    // (dekoracja, nie do zebrania).
+    g.fillStyle(C.scrap, 0.55);
     for (const s of this.scrap) {
       const p = this.px(s.pos);
-      g.fillRect(p.x - (s.size * t) / 2, p.y - (s.size * t) / 2, s.size * t, s.size * t * 0.6);
+      g.fillRect(p.x - (s.size * t) / 2, p.y - (s.size * t * 0.2), s.size * t, s.size * t * 0.4);
+    }
+
+    // Gotówka: bursztynowe żetony.
+    for (const c of this.coins) {
+      const p = this.px(c.pos);
+      g.fillStyle(0xffc24a, 0.25).fillCircle(p.x, p.y, t * 0.2);
+      g.fillStyle(0xffc24a, 1).fillCircle(p.x, p.y, t * 0.1);
     }
 
     for (const e of this.enemies) {
@@ -487,7 +526,7 @@ export class RoomScene extends Phaser.Scene {
     this.droneG.setVisible(!this.deadUntil);
 
     const def = ROOMS[this.roomIndex];
-    const info = `M1 · pokój ${def.name}\nwrogowie: ${this.roomState.remaining}`;
+    const info = `M1 · pokój ${def.name}\nwrogowie: ${this.roomState.remaining}\ngotówka: ${this.cash} $`;
     this.hud.draw(this.vitals, info, now);
   }
 }

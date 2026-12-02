@@ -28,3 +28,17 @@ function fit() {
 window.addEventListener('resize', fit);
 screen.orientation?.addEventListener?.('change', () => setTimeout(fit, 100));
 (window as unknown as { __game: Phaser.Game }).__game = game;
+
+// Pełny ekran i orientacja pozioma. Przeglądarka pozwala na to tylko w natywnym
+// zdarzeniu dotyku/kliknięcia, dlatego nasłuchujemy bezpośrednio na dokumencie.
+function goFullscreen() {
+  const el = document.documentElement;
+  if (document.fullscreenElement || !el.requestFullscreen) return;
+  el.requestFullscreen({ navigationUI: 'hide' })
+    .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
+    .catch(() => {})
+    .finally(() => setTimeout(fit, 150));
+}
+document.addEventListener('touchend', goFullscreen, { passive: true });
+document.addEventListener('click', goFullscreen);
+document.addEventListener('fullscreenchange', () => setTimeout(fit, 150));

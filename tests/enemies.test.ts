@@ -11,16 +11,16 @@ describe('Spawacz', () => {
     expect(vdist(e.pos, player)).toBeCloseTo(3.5, 1);
   });
 
-  it('strzela co 1,5 s w stronę gracza (6 obr., 6 pól/s)', () => {
+  it('strzela co 2,2 s w stronę gracza (6 obr., 5 pól/s)', () => {
     let e = { ...spawnEnemy('welder', { x: 5, y: 0 }), fireCd: 0 };
     const shots = [];
-    for (let t = 0; t < 3000; t += 10) {
+    for (let t = 0; t < 4000; t += 10) {
       const r = stepEnemy(e, player, 10);
       e = r.e;
       if (r.shot) shots.push(r.shot);
     }
     expect(shots).toHaveLength(2);
-    expect(shots[0]).toEqual({ dir: { x: -1, y: 0 }, speed: 6, damage: 6 });
+    expect(shots[0]).toEqual({ dir: { x: -1, y: 0 }, speed: 5, damage: 6 });
   });
 });
 

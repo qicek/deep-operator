@@ -48,4 +48,13 @@ describe('TwinStick', () => {
     t.pointerMove(1, 510, 600);
     expect(t.moveVec).toEqual({ x: 0, y: 0 });
   });
+
+  it('prawy kciuk bez wychylenia: aimHeld = true, wektor zerowy', () => {
+    const t = make();
+    t.pointerDown(2, 1500, 600);
+    expect(t.aimHeld).toBe(true);
+    expect(t.aimVec).toEqual({ x: 0, y: 0 });
+    t.pointerUp(2);
+    expect(t.aimHeld).toBe(false);
+  });
 });
