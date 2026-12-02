@@ -4,44 +4,24 @@ import { applyDamage, isDestroyed, vitalsFor, type Vitals } from '../logic/damag
 import { hitEnemy, onContact, spawnEnemy, stepEnemy, type Enemy, type EnemyKind } from '../logic/enemies';
 import { TwinStick } from '../logic/input';
 import { computeLayout, type Layout } from '../logic/layout';
-import { OPPOSITE, buildRoom, doorRect, type Neighbors, type Room, type Side } from '../logic/room';
+import { generateFloor, neighborOf, type FloorMap } from '../logic/mapgen';
+import { enterRoom, isRewardable, newRun, onDeath, onRoomCleared, xpToNext, type RunState } from '../logic/progress';
+import { OPPOSITE, buildRoom, doorRect, type Room, type Side } from '../logic/room';
+import { clearRun, loadRun, saveRun } from '../logic/save';
 import { RoomState } from '../logic/roomState';
 import { vdist, vlen, type Vec } from '../logic/types';
 import { BasicWeapon } from '../logic/weapon';
-import { Hud } from './Hud';
+import { Hud, type ButtonId } from './Hud';
+import { MapOverlay } from './MapOverlay';
+import { MenuOverlay } from './MenuOverlay';
 import { readSafeInsets } from './safeArea';
 
 type Shot = { pos: Vec; vel: Vec; damage: number; enemy: boolean };
 type Scrap = { pos: Vec; rot: number; size: number };
 type Coin = { pos: Vec; value: number };
-type RoomDef = { name: string; neighbors: Neighbors; spawn: [EnemyKind, number, number][] };
 
-const NONE: Neighbors = { n: false, e: false, s: false, w: false };
-
-// Stała mapa M1: trzy pokoje w linii A ↔ B ↔ C.
-const ROOMS: RoomDef[] = [
-  { name: 'A', neighbors: { ...NONE, e: true }, spawn: [] },
-  {
-    name: 'B',
-    neighbors: { ...NONE, w: true, e: true },
-    spawn: [
-      ['welder', 14, 2.5],
-      ['welder', 15.5, 5],
-      ['welder', 14, 7.5],
-    ],
-  },
-  {
-    name: 'C',
-    neighbors: { ...NONE, w: true },
-    spawn: [
-      ['welder', 15, 2.5],
-      ['welder', 15, 7.5],
-      ['scraper', 9, 2],
-      ['scraper', 11, 5],
-      ['scraper', 9, 8],
-    ],
-  },
-];
+const XP_DROP: Record<EnemyKind, number> = { welder: 10, scraper: 6 };
+const PAD = { x: ROOM_COLS / 2, y: ROOM_ROWS / 2, r: 0.8 };
 
 const C = {
   floor: 0x0e2230,
@@ -66,15 +46,20 @@ export class RoomScene extends Phaser.Scene {
   private droneG!: Phaser.GameObjects.Graphics;
   private overlay!: Phaser.GameObjects.Text;
 
-  private roomIndex = 0;
+  private map!: FloorMap;
+  private run!: RunState;
+  private mapView!: MapOverlay;
+  private menu!: MenuOverlay;
   private room!: Room;
   private roomState!: RoomState;
-  private cleared = new Set<number>();
+  private rewardable = true;
+  private loot = { xp: 0, cash: 0 };
   private enemies: Enemy[] = [];
   private shots: Shot[] = [];
   private scrap: Scrap[] = [];
   private coins: Coin[] = [];
-  private cash = 0;
+  private pendingRespawn: number | null = null;
+  private completedAt = 0;
 
   private stats = DRONES.scout;
   private speed = SPEED_BY_STAT[DRONES.scout.Pr];
@@ -99,6 +84,8 @@ export class RoomScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(200);
     this.hud = new Hud(this);
+    this.mapView = new MapOverlay(this);
+    this.menu = new MenuOverlay(this);
     this.sticks = new TwinStick(1, [], 1);
     this.vitals = vitalsFor(this.stats);
 
@@ -113,7 +100,24 @@ export class RoomScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, () => this.relayout());
 
     this.relayout();
-    this.enterRoom(0, null);
+    // Autozapis: wracamy dokładnie tam, gdzie gracz skończył.
+    const saved = loadRun(window.localStorage);
+    if (saved) {
+      this.map = generateFloor(saved.seed);
+      this.run = saved;
+    } else {
+      this.startNewMap(null);
+    }
+    this.enterRoom(this.run.roomId, null);
+  }
+
+  private startNewMap(carry: RunState | null) {
+    const seed = `run-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+    this.map = generateFloor(seed);
+    const fresh = newRun(this.map);
+    // Poziom, EXP i gotówka przechodzą na kolejną mapę.
+    this.run = carry ? { ...fresh, cash: carry.cash, level: carry.level, xp: carry.xp } : fresh;
+    saveRun(window.localStorage, this.run);
   }
 
   // ---------- układ i rysowanie statyczne ----------
@@ -149,6 +153,25 @@ export class RoomScene extends Phaser.Scene {
     g.lineStyle(Math.max(1, t * 0.03), C.floorLine, 1);
     for (let c = 1; c < ROOM_COLS; c++) g.lineBetween(f.x + c * t, f.y, f.x + c * t, f.y + f.h);
     for (let r = 1; r < ROOM_ROWS; r++) g.lineBetween(f.x, f.y + r * t, f.x + f.w, f.y + r * t);
+
+    // Pad teleportacyjny (aktywny po wyczyszczeniu pokoju) i znacznik celu.
+    const mr = this.map?.rooms[this.run.roomId];
+    if (mr?.pad) {
+      const c = this.px(PAD);
+      const active = this.run.activePads.includes(mr.id);
+      g.fillStyle(active ? 0x0d3b40 : 0x1a2128, 1).fillCircle(c.x, c.y, PAD.r * t);
+      g.lineStyle(Math.max(2, t * 0.06), active ? C.drone : 0x4d5a63, 1).strokeCircle(c.x, c.y, PAD.r * t);
+      g.lineStyle(Math.max(1, t * 0.03), active ? C.drone : 0x4d5a63, 0.6).strokeCircle(c.x, c.y, PAD.r * t * 0.6);
+      g.fillStyle(0xffc24a, 1);
+      for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        g.fillRect(c.x + dx * PAD.r * t * 0.8 - t * 0.06, c.y + dy * PAD.r * t * 0.8 - t * 0.06, t * 0.12, t * 0.12);
+      }
+    }
+    if (mr?.goal) {
+      const c = this.px(PAD);
+      g.lineStyle(Math.max(2, t * 0.06), 0xe04bff, 0.9).strokeRect(c.x - t * 0.7, c.y - t * 0.7, t * 1.4, t * 1.4);
+      g.lineStyle(Math.max(1, t * 0.03), 0xe04bff, 0.5).strokeRect(c.x - t * 1.1, c.y - t * 1.1, t * 2.2, t * 2.2);
+    }
 
     // Ściany.
     for (const w of this.room.walls) {
@@ -194,32 +217,61 @@ export class RoomScene extends Phaser.Scene {
 
   // ---------- pokoje ----------
 
-  private enterRoom(index: number, from: Side | null) {
-    this.roomIndex = index;
-    const def = ROOMS[index];
-    this.room = buildRoom(def.neighbors);
-    const alive = this.cleared.has(index) ? [] : def.spawn;
-    this.enemies = alive.map(([kind, x, y]) => spawnEnemy(kind, { x, y }));
+  private get mapRoom() {
+    return this.map.rooms[this.run.roomId];
+  }
+
+  private enterRoom(id: number, from: Side | null) {
+    this.run = enterRoom(this.run, id);
+    const mr = this.mapRoom;
+    this.room = buildRoom(mr.doors);
+    const cleared = this.run.cleared.includes(id);
+    this.enemies = cleared ? [] : mr.spawn.map(([kind, x, y]) => spawnEnemy(kind, { x, y }));
     this.roomState = new RoomState(this.enemies.length);
+    this.rewardable = isRewardable(this.run, id);
+    this.loot = { xp: 0, cash: 0 };
     this.shots = [];
     this.scrap = [];
     this.coins = [];
-    // Dron pojawia się przy drzwiach po przeciwnej stronie.
+    // Dron pojawia się przy drzwiach po przeciwnej stronie (albo na środku / obok padu).
     const entry: Record<Side, Vec> = {
       w: { x: 0.8, y: ROOM_ROWS / 2 },
       e: { x: ROOM_COLS - 0.8, y: ROOM_ROWS / 2 },
       n: { x: ROOM_COLS / 2, y: 0.8 },
       s: { x: ROOM_COLS / 2, y: ROOM_ROWS - 0.8 },
     };
-    this.pos = from ? { ...entry[OPPOSITE[from]] } : { x: ROOM_COLS / 2, y: ROOM_ROWS / 2 };
+    this.pos = from ? { ...entry[OPPOSITE[from]] } : { x: ROOM_COLS / 2, y: ROOM_ROWS / 2 + (mr.pad ? 1.6 : 0) };
+    saveRun(window.localStorage, this.run);
     this.drawStatic();
   }
 
-  private restart() {
-    this.cleared.clear();
-    this.cash = 0;
-    this.vitals = vitalsFor(this.stats);
-    this.enterRoom(0, null);
+  /** Pokój wyczyszczony: nagrody (jeśli należą się), aktywacja padu, cel, autozapis. */
+  private onCleared(now: number) {
+    const id = this.run.roomId;
+    const wasPad = this.mapRoom.pad && !this.run.activePads.includes(id);
+    const r = onRoomCleared(this.run, this.map, id, this.loot);
+    this.run = r.state;
+    saveRun(window.localStorage, this.run);
+    if (r.xp) this.popup(`+${r.xp} EXP`, -0.9, '#8fe3ff');
+    if (r.levelsGained) this.hud.showToast(`AWANS! Poziom ${this.run.level}`, now);
+    else if (wasPad) this.hud.showToast('Pad aktywny — teleport i odrodzenie z mapy', now);
+    if (this.mapRoom.goal) {
+      this.completedAt = now + 3500;
+      this.overlay.setText('CEL OSIĄGNIĘTY\nPodrozdział ukończony!\nNowa mapa za chwilę…').setVisible(true);
+    }
+  }
+
+  private die(now: number) {
+    const d = onDeath(this.run, this.map);
+    this.run = d.state;
+    saveRun(window.localStorage, this.run);
+    this.pendingRespawn = d.respawnId;
+    this.deadUntil = now + 2400;
+    this.sticks.reset();
+    const where = d.respawnId === this.map.startId ? 'start' : 'najbliższy pad';
+    const lost = [`−${d.cashLost} $`, `−${d.xpLost} EXP`];
+    const retaken = d.retakenIds.length ? `\nWrogowie odbili pokoje: ${d.retakenIds.length}` : '';
+    this.overlay.setText(`DRON ZNISZCZONY\n${lost.join('   ')}${retaken}\nOdrodzenie: ${where}`).setVisible(true);
   }
 
   // ---------- wejście ----------
@@ -227,11 +279,56 @@ export class RoomScene extends Phaser.Scene {
   private onDown(p: Phaser.Input.Pointer) {
     const id = this.hud.hit(p.x, p.y);
     if (id) {
-      const msg = id === 'grabber' ? 'Chwytak jeszcze nie odzyskany' : 'Dostępne w kolejnych wersjach';
-      this.hud.showToast(msg, this.time.now);
+      this.onButton(id);
+      return;
+    }
+    if (this.mapView.open) {
+      const a = this.mapView.hit(p.x, p.y, this.run, this.map, this.roomState.doorsLocked);
+      if (a?.kind === 'close') this.mapView.hide();
+      else if (a?.kind === 'info') this.hud.showToast(a.text, this.time.now);
+      else if (a?.kind === 'teleport') {
+        this.mapView.hide();
+        this.enterRoom(a.roomId, null);
+        this.hud.showToast('Teleportacja zakończona', this.time.now);
+      }
+      return;
+    }
+    if (this.menu.open) {
+      const a = this.menu.hit(p.x, p.y);
+      if (a === 'close') this.menu.hide();
+      if (a === 'new-map') {
+        this.menu.hide();
+        clearRun(window.localStorage);
+        this.vitals = vitalsFor(this.stats);
+        this.startNewMap(null);
+        this.enterRoom(this.run.roomId, null);
+      }
       return;
     }
     this.sticks.pointerDown(p.id, p.x, p.y);
+  }
+
+  private onButton(id: ButtonId) {
+    const now = this.time.now;
+    this.sticks.reset();
+    if (id === 'map') {
+      this.menu.hide();
+      if (this.mapView.open) this.mapView.hide();
+      else this.mapView.show(this.layout, this.map);
+    } else if (id === 'menu') {
+      this.mapView.hide();
+      if (this.menu.open) this.menu.hide();
+      else this.menu.show(this.layout);
+    } else if (id === 'goals') {
+      this.hud.showToast(
+        this.run.completed ? 'Cel osiągnięty!' : 'Cel: dotrzyj do strefy celu (fioletowa na mapie)',
+        now,
+      );
+    } else if (id === 'grabber') {
+      this.hud.showToast('Chwytak jeszcze nie odzyskany', now);
+    } else {
+      this.hud.showToast('Ekwipunek: w etapie M3', now);
+    }
   }
 
   // ---------- pętla gry ----------
@@ -249,16 +346,37 @@ export class RoomScene extends Phaser.Scene {
       return;
     }
 
+    // Otwarta mapa lub menu wstrzymują grę.
+    if (this.mapView.open || this.menu.open) {
+      this.mapView.draw(now, this.run, this.map, this.layout.tile);
+      this.render(now);
+      return;
+    }
+
     if (this.deadUntil) {
       if (now >= this.deadUntil) {
         this.deadUntil = 0;
         this.overlay.setVisible(false);
-        this.restart();
+        this.vitals = vitalsFor(this.stats);
+        this.enterRoom(this.pendingRespawn ?? this.map.startId, null);
+        this.pendingRespawn = null;
       }
       this.render(now);
       return;
     }
-    this.overlay.setVisible(false);
+
+    if (this.completedAt) {
+      if (now >= this.completedAt) {
+        this.completedAt = 0;
+        this.overlay.setVisible(false);
+        this.startNewMap(this.run);
+        this.vitals = vitalsFor(this.stats);
+        this.enterRoom(this.run.roomId, null);
+      }
+      this.render(now);
+      return;
+    }
+    if (this.overlay.visible) this.overlay.setVisible(false);
 
     this.moveDrone(dt);
     this.fire(now);
@@ -266,17 +384,13 @@ export class RoomScene extends Phaser.Scene {
     this.updateShots(dt, now);
 
     if (this.roomState.doorsLocked !== this.lastLocked) {
-      if (!this.roomState.doorsLocked) this.cleared.add(this.roomIndex);
+      if (!this.roomState.doorsLocked) this.onCleared(now);
       this.drawStatic();
     }
     this.collectCash(dt);
     this.checkExit();
 
-    if (isDestroyed(this.vitals)) {
-      this.deadUntil = now + 1800;
-      this.sticks.reset();
-      this.overlay.setText('DRON ZNISZCZONY\nPowrót do pokoju A').setVisible(true);
-    }
+    if (isDestroyed(this.vitals)) this.die(now);
     this.render(now);
   }
 
@@ -323,8 +437,8 @@ export class RoomScene extends Phaser.Scene {
     else if (y < -out) side = 'n';
     else if (y > ROOM_ROWS + out) side = 's';
     if (!side) return;
-    const delta: Record<Side, number> = { e: 1, w: -1, n: 0, s: 0 };
-    this.enterRoom(this.roomIndex + delta[side], side);
+    const next = neighborOf(this.map, this.mapRoom, side);
+    if (next) this.enterRoom(next.id, side);
   }
 
   private fire(now: number) {
@@ -397,10 +511,15 @@ export class RoomScene extends Phaser.Scene {
           if (e.hp <= 0) {
             this.enemies.splice(idx, 1);
             this.roomState.onEnemyDestroyed();
-            this.coins.push({
-              pos: { x: e.pos.x + (Math.random() - 0.5) * 0.4, y: e.pos.y + (Math.random() - 0.5) * 0.4 },
-              value: CASH_DROP[e.kind],
-            });
+            // Odbity pokój (po śmierci) nie daje gotówki ani EXP — anty-farmienie.
+            if (this.rewardable) {
+              this.loot.xp += XP_DROP[e.kind];
+              this.loot.cash += CASH_DROP[e.kind];
+              this.coins.push({
+                pos: { x: e.pos.x + (Math.random() - 0.5) * 0.4, y: e.pos.y + (Math.random() - 0.5) * 0.4 },
+                value: CASH_DROP[e.kind],
+              });
+            }
             for (let i = 0; i < 3; i++) {
               this.scrap.push({
                 pos: { x: e.pos.x + (Math.random() - 0.5) * 0.6, y: e.pos.y + (Math.random() - 0.5) * 0.6 },
@@ -427,7 +546,7 @@ export class RoomScene extends Phaser.Scene {
     for (const c of this.coins) {
       const d = vdist(c.pos, this.pos);
       if (d < 0.3) {
-        this.cash += c.value;
+        // Gotówka jest już doliczona przy wyczyszczeniu pokoju; tu tylko efekt.
         this.popup(`+${c.value} $`);
         continue;
       }
@@ -438,11 +557,11 @@ export class RoomScene extends Phaser.Scene {
     this.coins = left;
   }
 
-  private popup(text: string) {
+  private popup(text: string, dy = -0.6, color = '#ffc24a') {
     const t = this.layout.tile;
     const p = this.px(this.pos);
     const label = this.add
-      .text(p.x, p.y - t * 0.6, text, { fontFamily: 'monospace', fontSize: `${Math.round(t * 0.32)}px`, color: '#ffc24a' })
+      .text(p.x, p.y + t * dy, text, { fontFamily: 'monospace', fontSize: `${Math.round(t * 0.32)}px`, color })
       .setOrigin(0.5)
       .setDepth(150);
     this.tweens.add({ targets: label, y: p.y - t * 1.4, alpha: 0, duration: 900, onComplete: () => label.destroy() });
@@ -524,8 +643,8 @@ export class RoomScene extends Phaser.Scene {
     this.droneG.setPosition(dp.x, dp.y).setRotation(this.facing).setAlpha(now < this.hurtUntil ? 0.4 : 1);
     this.droneG.setVisible(!this.deadUntil);
 
-    const def = ROOMS[this.roomIndex];
-    const info = `M1 · pokój ${def.name} · wrogowie: ${this.roomState.remaining} · gotówka: ${this.cash} $`;
+    const r = this.run;
+    const info = `M2 · odkryte ${r.visited.length}/${this.map.rooms.length} · poz. ${r.level} · EXP ${r.xp}/${xpToNext(r.level)} · ${r.cash} $`;
     this.hud.draw(this.vitals, info, now);
   }
 }
