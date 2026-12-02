@@ -2,14 +2,14 @@ import * as Phaser from 'phaser';
 import type { Layout } from '../logic/layout';
 import { inRect, type Rect } from '../logic/types';
 
-export type MenuAction = 'new-map' | 'close' | null;
+export type MenuAction = 'new-map' | 'test-sub3' | 'close' | null;
 
 /** Proste menu (zastępcze): nowa mapa z potwierdzeniem, powrót do gry. */
 export class MenuOverlay {
   open = false;
   private g: Phaser.GameObjects.Graphics;
   private texts: Phaser.GameObjects.Text[] = [];
-  private buttons: { id: 'new' | 'close'; rect: Rect; label: string }[] = [];
+  private buttons: { id: 'new' | 'test' | 'close'; rect: Rect; label: string }[] = [];
   private confirm = false;
   private layout!: Layout;
 
@@ -35,6 +35,7 @@ export class MenuOverlay {
     const b = this.buttons.find((b) => inRect(b.rect, x, y));
     if (!b) return null;
     if (b.id === 'close') return 'close';
+    if (b.id === 'test') return 'test-sub3';
     if (!this.confirm) {
       this.confirm = true;
       this.build();
@@ -52,7 +53,8 @@ export class MenuOverlay {
     const top = r.y + r.h / 2 - t * 1.6;
     this.buttons = [
       { id: 'new', label: this.confirm ? 'NA PEWNO? STUKNIJ PONOWNIE' : 'NOWA MAPA (od nowa)', rect: { x: cx - w / 2, y: top + t * 0.9, w, h } },
-      { id: 'close', label: 'WRÓĆ DO GRY', rect: { x: cx - w / 2, y: top + t * 2.2, w, h } },
+      { id: 'test', label: 'TEST: podrozdział 3 (sklep, naprawa)', rect: { x: cx - w / 2, y: top + t * 2.2, w, h } },
+      { id: 'close', label: 'WRÓĆ DO GRY', rect: { x: cx - w / 2, y: top + t * 3.5, w, h } },
     ];
     const g = this.g.setVisible(true);
     g.clear();

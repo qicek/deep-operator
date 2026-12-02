@@ -4,10 +4,11 @@ import { applyDamage, isDestroyed, vitalsFor, type Vitals } from '../logic/damag
 import { hitEnemy, onContact, pushAway, spawnEnemy, stepEnemy, type Enemy, type EnemyKind } from '../logic/enemies';
 import { addToBackpack, bonuses, platePoints, setPlatePoints } from '../logic/gear';
 import { Gun, type ProjKind } from '../logic/guns';
-import { CHARGE_RADIUS, CHARGE_TRIGGER, LOOT_CHANCE, NOVA_SHOT_WEAKEN, HOMING, itemName, rollItem, type Special } from '../logic/items';
+import { CHARGE_RADIUS, CHARGE_TRIGGER, LOOT_CHANCE, NOVA_SHOT_WEAKEN, HOMING, SUB1_POOL, itemName, makeUpgrade, rollItem, type Special } from '../logic/items';
 import { TwinStick } from '../logic/input';
 import { computeLayout, type Layout } from '../logic/layout';
-import { generateFloor, neighborOf, type FloorMap } from '../logic/mapgen';
+import { GRABBABLE, INSTALL_SPOT, doorPoint, generateFloor, neighborOf, type FloorMap, type GateKind } from '../logic/mapgen';
+import { carrySpeed, drop, findObject, gateOn, grab, objectsIn, touch, type LiveObject } from '../logic/world';
 import { addDrop, damageMult, enterRoom, isRewardable, newRun, nextRun, onDeath, onRoomCleared, pickupRadius, removeDrop, shieldMult, xpToNext, type RunState } from '../logic/progress';
 import { OPPOSITE, buildRoom, doorRect, type Room, type Side } from '../logic/room';
 import { clearRun, loadRun, saveRun } from '../logic/save';
@@ -17,6 +18,8 @@ import { Hud, type ButtonId } from './Hud';
 import { MapOverlay } from './MapOverlay';
 import { InventoryOverlay } from './InventoryOverlay';
 import { MenuOverlay } from './MenuOverlay';
+import { RepairOverlay } from './RepairOverlay';
+import { ShopOverlay } from './ShopOverlay';
 import { readSafeInsets } from './safeArea';
 
 type Shot = {
@@ -99,6 +102,18 @@ export class RoomScene extends Phaser.Scene {
   private invulnerableUntil = 0;
   private lastKillPos: Vec = { x: ROOM_COLS / 2, y: ROOM_ROWS / 2 };
   private fullBackpackToastAt = 0;
+  /** Otwarcie drzwi 0–1 (rozsuwane od środka, gdy dron podjedzie). */
+  private doorOpen: Record<Side, number> = { n: 0, e: 0, s: 0, w: 0 };
+  /** Teleportacja: dron znika (out), potem pojawia się w nowym pokoju (in). */
+  private tele: { target: number; phase: 'out' | 'in'; t0: number } | null = null;
+  private shop!: ShopOverlay;
+  private repair!: RepairOverlay;
+  /** Ostatnio dotknięty przełącznik (żeby jedno najechanie = jedno wciśnięcie). */
+  private touchedKey: string | null = null;
+  /** Maszyna otwiera okno raz na podjechanie. */
+  private machineArmed = { teleporter: true, repair: true };
+  private laserHitAt = 0;
+  private live: LiveObject[] = [];
   private vitals!: Vitals;
   private pos: Vec = { x: 9.5, y: 5 };
   private facing = 0;
@@ -122,12 +137,21 @@ export class RoomScene extends Phaser.Scene {
     this.mapView = new MapOverlay(this);
     this.menu = new MenuOverlay(this);
     this.inventory = new InventoryOverlay(this);
+    this.shop = new ShopOverlay(this);
+    this.repair = new RepairOverlay(this);
     this.sticks = new TwinStick(1, [], 1);
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onDown(p));
-    this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.sticks.pointerMove(p.id, p.x, p.y));
-    this.input.on('pointerup', (p: Phaser.Input.Pointer) => this.sticks.pointerUp(p.id));
-    this.input.on('pointerupoutside', (p: Phaser.Input.Pointer) => this.sticks.pointerUp(p.id));
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      if (this.inventory.open) this.inventory.pointerMove(p.x, p.y);
+      else this.sticks.pointerMove(p.id, p.x, p.y);
+    });
+    const up = (p: Phaser.Input.Pointer) => {
+      if (this.inventory.open) this.onInventory(this.inventory.pointerUp(p.x, p.y));
+      this.sticks.pointerUp(p.id);
+    };
+    this.input.on('pointerup', up);
+    this.input.on('pointerupoutside', up);
 
     // Aplikacja w tle: Phaser sam wstrzymuje pętlę gry; zerujemy drążki.
     this.game.events.on(Phaser.Core.Events.HIDDEN, () => this.sticks.reset());
@@ -138,7 +162,7 @@ export class RoomScene extends Phaser.Scene {
     // Autozapis: wracamy dokładnie tam, gdzie gracz skończył.
     const saved = loadRun(window.localStorage);
     if (saved) {
-      this.map = generateFloor(saved.seed);
+      this.map = generateFloor(saved.seed, { subchapter: saved.subchapter });
       this.run = saved;
     } else {
       this.startNewMap(null);
@@ -149,10 +173,32 @@ export class RoomScene extends Phaser.Scene {
 
   private startNewMap(carry: RunState | null) {
     const seed = `run-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-    this.map = generateFloor(seed);
-    // Poziom, EXP, gotówka i ekwipunek przechodzą na kolejną mapę.
+    const sub = carry ? carry.subchapter + 1 : 1;
+    this.map = generateFloor(seed, { subchapter: sub });
+    // Poziom, EXP, gotówka, ekwipunek i fabuła przechodzą na kolejną mapę.
     this.run = carry ? nextRun(this.map, carry) : newRun(this.map);
     saveRun(window.localStorage, this.run);
+    this.introAt = 1;
+  }
+
+  private introAt = 0;
+
+  /** Komunikat Tosi na początku podrozdziału. */
+  private storyIntro(now: number) {
+    const sub = this.run.subchapter;
+    const text =
+      sub === 1
+        ? 'Tosia: Najpierw odzyskaj chwytak — leży gdzieś w szczątkach kapsuły.'
+        : sub === 2
+          ? 'Tosia: Namierzyłam teleporter i robota naprawczego. Przynieś je chwytakiem tutaj, na start.'
+          : 'Tosia: Teleporter Stachury i C.Z.O.K.O. czekają na starcie. Powodzenia!';
+    this.hud.showToast(text, now);
+  }
+
+  /** Czy drzwi po danej stronie są zamknięte (wrogowie albo nierozwiązana zagadka). */
+  private sideLocked(s: Side): GateKind | 'enemies' | null {
+    if (this.roomState.doorsLocked) return 'enemies';
+    return gateOn(this.map, this.run.world, this.run.roomId, s, neighborOf(this.map, this.mapRoom, s)?.id);
   }
 
   /** Odtwarza broń i stan drona z zapisu (po starcie, zmianie ekwipunku, awansie). */
@@ -243,15 +289,13 @@ export class RoomScene extends Phaser.Scene {
       g.fillRect(top.x - t * 0.3, top.y - t * 0.05, t * 0.6, t * 0.1);
     }
 
-    // Drzwi: zielone = otwarte, czerwone = zamknięte.
-    const locked = this.roomState.doorsLocked;
+    // Otwory drzwiowe (same skrzydła rysujemy dynamicznie — rozsuwają się).
     for (const d of this.room.doors) {
       const r = doorRect(d);
       const p = this.px({ x: r.x, y: r.y });
-      g.fillStyle(locked ? 0x2a0e14 : 0x0c2a1c, 1).fillRect(p.x, p.y, r.w * t, r.h * t);
-      g.lineStyle(Math.max(2, t * 0.07), locked ? C.locked : C.open, 1).strokeRect(p.x, p.y, r.w * t, r.h * t);
+      g.fillStyle(0x070d12, 1).fillRect(p.x, p.y, r.w * t, r.h * t);
     }
-    this.lastLocked = locked;
+    this.lastLocked = this.roomState.doorsLocked;
   }
 
   private drawDrone() {
@@ -283,6 +327,9 @@ export class RoomScene extends Phaser.Scene {
     this.roomState = new RoomState(this.enemies.length);
     this.rewardable = isRewardable(this.run, id);
     this.loot = { xp: 0, cash: 0 };
+    this.doorOpen = { n: 0, e: 0, s: 0, w: 0 };
+    this.live = objectsIn(this.map, this.run.world, id);
+    this.touchedKey = null;
     this.shots = [];
     this.rings = [];
     this.blasts = [];
@@ -325,9 +372,13 @@ export class RoomScene extends Phaser.Scene {
     }
     if (this.run.level !== before) this.syncDrone();
     // Łup: najwyżej jeden przedmiot na pokój (cel = pewny łup), tylko za pierwsze wyczyszczenie.
-    if (r.xp > 0 && (this.mapRoom.goal || Math.random() < LOOT_CHANCE)) {
+    if (r.xp > 0 && this.mapRoom.medkit && this.run.subchapter === 1) {
+      // Podrozdział 1: pewny med-kit w połowie drogi.
+      this.run = addDrop(this.run, id, { item: makeUpgrade('medkit'), x: this.lastKillPos.x, y: this.lastKillPos.y });
+    } else if (r.xp > 0 && (this.mapRoom.goal || Math.random() < LOOT_CHANCE)) {
       const maxDepth = Math.max(...this.map.rooms.map((m) => m.depth));
-      const item = rollItem(Math.random, { subchapter: this.run.subchapter, depthFrac: this.mapRoom.depth / maxDepth, rarityBonus: b.rarity });
+      const pool = this.run.subchapter === 1 ? SUB1_POOL : {};
+      const item = rollItem(Math.random, { subchapter: this.run.subchapter, depthFrac: this.mapRoom.depth / maxDepth, rarityBonus: b.rarity, ...pool });
       this.run = addDrop(this.run, id, { item, x: this.lastKillPos.x, y: this.lastKillPos.y });
     }
     this.saveVitals();
@@ -367,24 +418,43 @@ export class RoomScene extends Phaser.Scene {
       else if (a?.kind === 'info') this.hud.showToast(a.text, this.time.now);
       else if (a?.kind === 'teleport') {
         this.mapView.hide();
-        this.enterRoom(a.roomId, null);
-        this.hud.showToast('Teleportacja zakończona', this.time.now);
+        this.sticks.reset();
+        this.tele = { target: a.roomId, phase: 'out', t0: this.time.now };
       }
       return;
     }
     if (this.inventory.open) {
-      const a = this.inventory.hit(p.x, p.y, this.time.now);
-      if (a === 'close') this.inventory.hide();
-      if (a === 'changed') {
-        this.run = { ...this.run, gear: this.inventory.gear };
-        this.guns = this.run.gear.weapons.map((w) => (w ? new Gun(w) : null));
-        saveRun(window.localStorage, this.run);
+      this.onInventory(this.inventory.pointerDown(p.x, p.y));
+      return;
+    }
+    if (this.shop.open) {
+      this.onShop(this.shop.hit(p.x, p.y));
+      return;
+    }
+    if (this.repair.open) {
+      const a = this.repair.hit(p.x, p.y);
+      if (a?.kind === 'close') this.repair.hide();
+      if (a?.kind === 'repair') {
+        this.vitals = { ...this.vitals, armor: Math.min(this.vitals.maxArmor, this.vitals.armor + a.points) };
+        this.run = { ...this.run, cash: this.run.cash - a.cost };
+        this.saveVitals();
+        this.repair.hide();
+        this.repair.show(this.layout, this.vitals, this.run.cash, 'Gotowe! Bzzt. Pancerz jak nowy. No, prawie.');
       }
       return;
     }
     if (this.menu.open) {
       const a = this.menu.hit(p.x, p.y);
       if (a === 'close') this.menu.hide();
+      if (a === 'test-sub3') {
+        // Skrót testowy: od razu podrozdział 3 z chwytakiem, teleporterem i C.Z.O.K.O.
+        this.menu.hide();
+        const prev = { ...this.run, subchapter: 2, cash: Math.max(this.run.cash, 5000) };
+        this.startNewMap(prev);
+        this.syncDrone();
+        this.enterRoom(this.run.roomId, null);
+        return;
+      }
       if (a === 'new-map') {
         this.menu.hide();
         clearRun(window.localStorage);
@@ -397,9 +467,65 @@ export class RoomScene extends Phaser.Scene {
     this.sticks.pointerDown(p.id, p.x, p.y);
   }
 
+  private onInventory(a: import('./InventoryOverlay').InvResult) {
+    if (!a) return;
+    if (a.kind === 'close') {
+      this.inventory.hide();
+      return;
+    }
+    this.run = { ...this.run, gear: this.inventory.gear };
+    this.guns = this.run.gear.weapons.map((w) => (w ? new Gun(w) : null));
+    if (a.kind === 'discarded') {
+      // Wyrzucony przedmiot ląduje na podłodze, poza zasięgiem zbierania.
+      const spot = this.freeSpotAway(pickupRadius(this.run.level) + DRONE_RADIUS + 1.2);
+      this.run = addDrop(this.run, this.run.roomId, { item: a.item, x: spot.x, y: spot.y });
+    }
+    saveRun(window.localStorage, this.run);
+  }
+
+  /** Miejsce na podłodze w odległości `dist` od drona (w granicach pokoju). */
+  private freeSpotAway(dist: number): Vec {
+    const inside = (p: Vec) => p.x > 0.8 && p.x < ROOM_COLS - 0.8 && p.y > 0.8 && p.y < ROOM_ROWS - 0.8;
+    const base = Math.random() * Math.PI * 2;
+    for (let i = 0; i < 16; i++) {
+      const a = base + (i * Math.PI) / 8;
+      const p = { x: this.pos.x + Math.cos(a) * dist, y: this.pos.y + Math.sin(a) * dist };
+      if (inside(p)) return p;
+    }
+    // Awaryjnie: najdalszy róg pokoju.
+    const corners = [
+      { x: 1, y: 1 },
+      { x: ROOM_COLS - 1, y: 1 },
+      { x: 1, y: ROOM_ROWS - 1 },
+      { x: ROOM_COLS - 1, y: ROOM_ROWS - 1 },
+    ];
+    return corners.reduce((a, b) => (vdist(b, this.pos) > vdist(a, this.pos) ? b : a));
+  }
+
+  private onShop(a: import('./ShopOverlay').ShopResult) {
+    if (!a) return;
+    if (a.kind === 'close') {
+      this.shop.hide();
+      return;
+    }
+    if (a.kind === 'buy') {
+      const gear = addToBackpack(this.run.gear, a.item);
+      if (!gear) return;
+      this.run = { ...this.run, gear, cash: this.run.cash - a.price, shopBought: [...this.run.shopBought, a.index] };
+    } else {
+      const backpack = [...this.run.gear.backpack];
+      backpack[a.slot] = null;
+      this.run = { ...this.run, gear: { ...this.run.gear, backpack }, cash: this.run.cash + a.price };
+    }
+    saveRun(window.localStorage, this.run);
+    this.shop.update(this.run);
+  }
+
   private onButton(id: ButtonId) {
     const now = this.time.now;
     this.sticks.reset();
+    this.shop.hide();
+    this.repair.hide();
     if (id !== 'inventory') this.inventory.hide();
     if (id === 'map') {
       this.menu.hide();
@@ -410,12 +536,18 @@ export class RoomScene extends Phaser.Scene {
       if (this.menu.open) this.menu.hide();
       else this.menu.show(this.layout);
     } else if (id === 'goals') {
-      this.hud.showToast(
-        this.run.completed ? 'Cel osiągnięty!' : 'Cel: dotrzyj do strefy celu (fioletowa na mapie)',
-        now,
-      );
+      const w = this.run.world;
+      const goals =
+        this.run.subchapter === 1 && !w.story.grabber
+          ? 'Cel: odzyskaj chwytak, potem dotrzyj do strefy celu'
+          : this.run.subchapter === 2 && !(w.story.teleporter && w.story.repair)
+            ? `Cel: przynieś na start ${w.story.teleporter ? '' : 'teleporter '}${w.story.repair ? '' : 'C.Z.O.K.O.'}`.trim()
+            : this.run.completed
+              ? 'Cel osiągnięty!'
+              : 'Cel: dotrzyj do strefy celu (fioletowa na mapie)';
+      this.hud.showToast(goals, now);
     } else if (id === 'grabber') {
-      this.hud.showToast('Chwytak jeszcze nie odzyskany', now);
+      this.useGrabber(now);
     } else if (this.inventory.open) {
       this.inventory.hide();
     } else if (this.roomState.doorsLocked) {
@@ -444,8 +576,26 @@ export class RoomScene extends Phaser.Scene {
     }
 
     // Otwarta mapa lub menu wstrzymują grę.
-    if (this.mapView.open || this.menu.open || this.inventory.open) {
+    const w = this.run.world;
+    this.hud.setGrabber(w.story.grabber && (!this.roomState.doorsLocked || !!w.carried), w.carried ? 'PUŚĆ' : 'CHWYTAK');
+    if (this.introAt) {
+      this.introAt = 0;
+      this.storyIntro(now);
+    }
+    if (this.mapView.open || this.menu.open || this.inventory.open || this.shop.open || this.repair.open) {
       this.mapView.draw(now, this.run, this.map, this.layout.tile, bonuses(this.run.gear));
+      this.render(now);
+      return;
+    }
+
+    if (this.tele) {
+      const T = 450;
+      if (this.tele.phase === 'out' && now - this.tele.t0 >= T) {
+        this.enterRoom(this.tele.target, null);
+        this.tele = { target: this.tele.target, phase: 'in', t0: now };
+      } else if (this.tele.phase === 'in' && now - this.tele.t0 >= T) {
+        this.tele = null;
+      }
       this.render(now);
       return;
     }
@@ -457,6 +607,7 @@ export class RoomScene extends Phaser.Scene {
         this.syncDrone();
         this.enterRoom(this.pendingRespawn ?? this.map.startId, null);
         this.pendingRespawn = null;
+        this.tele = { target: this.run.roomId, phase: 'in', t0: now };
       }
       this.render(now);
       return;
@@ -475,6 +626,8 @@ export class RoomScene extends Phaser.Scene {
     }
     if (this.overlay.visible) this.overlay.setVisible(false);
 
+    this.updateDoors(dt);
+    this.updateObjects(now);
     this.moveDrone(dt);
     this.fire(now);
     this.updateEnemies(now, dt);
@@ -495,11 +648,11 @@ export class RoomScene extends Phaser.Scene {
 
   private moveDrone(dt: number) {
     const m = this.sticks.moveVec;
-    const k = (this.speed * dt) / 1000;
+    const k = (this.speed * carrySpeed(this.map, this.run.world) * dt) / 1000;
     let x = this.pos.x + m.x * k;
     let y = this.pos.y + m.y * k;
     const r = DRONE_RADIUS;
-    const open = (s: Side) => !this.roomState.doorsLocked && this.room.doors.some((d) => d.side === s);
+    const open = (s: Side) => !this.sideLocked(s) && this.doorOpen[s] > 0.7 && this.room.doors.some((d) => d.side === s);
     const lenient = 1 - r * 0.5;
     const midY = ROOM_ROWS / 2;
     const midX = ROOM_COLS / 2;
@@ -525,6 +678,267 @@ export class RoomScene extends Phaser.Scene {
     const aim = this.sticks.aimVec;
     if (aim && vlen(aim) > 0) this.facing = Math.atan2(aim.y, aim.x);
     else if (vlen(m) > 0) this.facing = Math.atan2(m.y, m.x);
+  }
+
+  /** Chwytak: złap najbliższy obiekt albo puść niesiony (tylko bez wrogów w pokoju). */
+  private useGrabber(now: number) {
+    const w = this.run.world;
+    if (!w.story.grabber) {
+      this.hud.showToast('Chwytak jeszcze nie odzyskany', now);
+      return;
+    }
+    if (this.roomState.doorsLocked) {
+      this.hud.showToast('Tosia: ze względów bezpieczeństwa chwytak działa tylko bez przeciwników', now);
+      return;
+    }
+    if (w.carried) {
+      const front = {
+        x: Phaser.Math.Clamp(this.pos.x + Math.cos(this.facing) * 0.9, 0.6, ROOM_COLS - 0.6),
+        y: Phaser.Math.Clamp(this.pos.y + Math.sin(this.facing) * 0.9, 0.6, ROOM_ROWS - 0.6),
+      };
+      const r = drop(this.map, w, this.run.roomId, front.x, front.y);
+      this.run = { ...this.run, world: r.w };
+      if (r.ev?.kind === 'installed') {
+        this.hud.showToast(r.ev.machine === 'teleporter' ? 'Teleporter zainstalowany! Stachura na łączach.' : 'C.Z.O.K.O. zainstalowany! Bzzt, dzień dobry!', now);
+      } else if (r.ev?.kind === 'solved') this.onSolved(r.ev.gateRoom, now);
+      saveRun(window.localStorage, this.run);
+      return;
+    }
+    const near = this.live
+      .filter((o) => GRABBABLE.includes(o.obj.kind) && vdist(o, this.pos) < 1.5)
+      .sort((a, b) => vdist(a, this.pos) - vdist(b, this.pos))[0];
+    if (!near) {
+      this.hud.showToast('Podjedź bliżej obiektu, który da się złapać', now);
+      return;
+    }
+    this.run = { ...this.run, world: grab(w, near) };
+    saveRun(window.localStorage, this.run);
+  }
+
+  private onSolved(_gateRoom: number, now: number) {
+    this.run = { ...this.run, shopRefresh: this.run.shopRefresh + 1 };
+    this.hud.showToast('Zagadka rozwiązana — przejście otwarte!', now);
+    this.drawStatic();
+  }
+
+  /** Obiekty w pokoju: chwytak, karta, przełączniki, lasery, maszyny na starcie. */
+  private updateObjects(now: number) {
+    this.live = objectsIn(this.map, this.run.world, this.run.roomId);
+    const clear = !this.roomState.doorsLocked;
+    let onSwitch: string | null = null;
+    for (const o of this.live) {
+      const d = vdist(o, this.pos);
+      const k = o.obj.kind;
+      if ((k === 'grabber' || k === 'card') && d < 0.75) {
+        const r = touch(this.map, this.run.world, this.run.roomId, o);
+        this.run = { ...this.run, world: r.w };
+        if (r.ev?.kind === 'grabber') this.hud.showToast('Chwytak odzyskany! Działa w pokojach bez wrogów.', now);
+        if (r.ev?.kind === 'card') {
+          this.onSolved(r.ev.gateRoom, now);
+          this.hud.showToast('Karta-klucz! Bursztynowe drzwi są otwarte.', now);
+        }
+        saveRun(window.localStorage, this.run);
+      }
+      if (k === 'switch' && clear && d < 0.6) {
+        onSwitch = o.key;
+        if (this.touchedKey !== o.key) {
+          this.touchedKey = o.key;
+          const r = touch(this.map, this.run.world, this.run.roomId, o);
+          this.run = { ...this.run, world: r.w };
+          if (r.ev?.kind === 'switch-wrong') this.hud.showToast('Zła kolejność — sprawdź tablicę na dolnej ścianie', now);
+          if (r.ev?.kind === 'solved') this.onSolved(r.ev.gateRoom, now);
+          saveRun(window.localStorage, this.run);
+        }
+      }
+      if (k === 'laser' && this.laserOn(o, now) === 'on') {
+        if (Math.abs(this.pos.x - o.x) < DRONE_RADIUS + 0.08 && now > this.laserHitAt) {
+          this.laserHitAt = now + 500;
+          this.hurt(10, now);
+        }
+        for (const e of [...this.enemies]) {
+          if (Math.abs(e.pos.x - o.x) < e.radius + 0.08 && Math.random() < 0.05) this.damageEnemy(e, 8, [], 0, e.pos, now);
+        }
+      }
+    }
+    if (!onSwitch) this.touchedKey = null;
+
+    // Maszyny na starcie: podjedź, żeby otworzyć teleporter Stachury albo naprawę C.Z.O.K.O.
+    if (this.run.roomId === this.map.startId && clear && !this.run.world.carried) {
+      for (const m of ['teleporter', 'repair'] as const) {
+        if (!this.run.world.story[m]) continue;
+        const d = vdist(INSTALL_SPOT[m], this.pos);
+        if (d > 2) this.machineArmed[m] = true;
+        if (d < 1.2 && this.machineArmed[m]) {
+          this.machineArmed[m] = false;
+          this.sticks.reset();
+          if (m === 'teleporter') this.shop.show(this.layout, this.run);
+          else this.repair.show(this.layout, this.vitals, this.run.cash);
+        }
+      }
+    }
+  }
+
+  /** Kurtyna laserowa: włączona / ostrzeżenie (migotanie 0,5 s) / wyłączona. */
+  private laserOn(o: LiveObject, now: number): 'on' | 'warn' | 'off' {
+    const p = o.obj.period ?? 3200;
+    const t = (now + (o.obj.phase ?? 0)) % p;
+    if (t < p * 0.45) return 'on';
+    if (t > p - 500) return 'warn';
+    return 'off';
+  }
+
+  /** Drzwi rozsuwają się, gdy dron podjedzie, a pokój jest odblokowany. */
+  private updateDoors(dt: number) {
+    for (const d of this.room.doors) {
+      const p = doorPoint(d.side);
+      const want = !this.sideLocked(d.side) && vdist(p, this.pos) < 2.4 ? 1 : 0;
+      const step = (dt / 1000) * 4;
+      const cur = this.doorOpen[d.side];
+      this.doorOpen[d.side] = want > cur ? Math.min(1, cur + step) : Math.max(0, cur - step);
+    }
+  }
+
+  private drawDoors(g: Phaser.GameObjects.Graphics) {
+    const t = this.layout.tile;
+    for (const d of this.room.doors) {
+      const lock = this.sideLocked(d.side);
+      // Czerwone = wrogowie, bursztynowe = karta-klucz, fioletowe = zagadka, zielone = otwarte.
+      const light = !lock ? C.open : lock === 'enemies' ? C.locked : lock === 'card' ? 0xffc24a : 0xe04bff;
+      const r = doorRect(d);
+      const p = this.px({ x: r.x, y: r.y });
+      const W = r.w * t;
+      const H = r.h * t;
+      const open = this.doorOpen[d.side];
+      const horizontal = d.side === 'n' || d.side === 's';
+      // Dwa skrzydła rozsuwają się od środka na boki (jak w Star Treku).
+      const leaf = ((horizontal ? W : H) / 2) * (1 - open);
+      g.fillStyle(0x3a4652, 1);
+      if (horizontal) {
+        g.fillRect(p.x, p.y, leaf, H).fillRect(p.x + W - leaf, p.y, leaf, H);
+      } else {
+        g.fillRect(p.x, p.y, W, leaf).fillRect(p.x, p.y + H - leaf, W, leaf);
+      }
+      g.lineStyle(Math.max(1, t * 0.03), 0x56636f, 1);
+      if (horizontal) {
+        if (leaf > 1) g.strokeRect(p.x, p.y, leaf, H).strokeRect(p.x + W - leaf, p.y, leaf, H);
+      } else if (leaf > 1) g.strokeRect(p.x, p.y, W, leaf).strokeRect(p.x, p.y + H - leaf, W, leaf);
+      // Światełko na środku: czerwone = zamknięte, zielone = otwarte.
+      const cx = p.x + W / 2;
+      const cy = p.y + H / 2;
+      const lr = t * 0.11;
+      if (open < 0.2) {
+        g.fillStyle(light, 0.35).fillCircle(cx, cy, lr * 2.2);
+        g.fillStyle(light, 1).fillCircle(cx, cy, lr);
+      } else {
+        // Przy otwartych drzwiach światła na framugach.
+        const a = horizontal ? { x: p.x - t * 0.12, y: cy } : { x: cx, y: p.y - t * 0.12 };
+        const b = horizontal ? { x: p.x + W + t * 0.12, y: cy } : { x: cx, y: p.y + H + t * 0.12 };
+        g.fillStyle(light, 1).fillCircle(a.x, a.y, lr * 0.8).fillCircle(b.x, b.y, lr * 0.8);
+      }
+    }
+  }
+
+  private drawObjects(g: Phaser.GameObjects.Graphics, now: number) {
+    const t = this.layout.tile;
+    const w = this.run.world;
+    const pulse = 0.5 + 0.5 * Math.sin(now / 250);
+    const progress = w.switches[this.run.roomId] ?? 0;
+    const order = this.mapRoom.objects.find((o) => o.kind === 'code')?.order ?? [];
+    const solvedHere = w.solved.includes(this.run.roomId);
+    const symbol = (x: number, y: number, sym: number, size: number, color: number) => {
+      g.fillStyle(color, 1);
+      if (sym === 0) g.fillTriangle(x, y - size, x - size, y + size * 0.8, x + size, y + size * 0.8);
+      else if (sym === 1) {
+        g.fillTriangle(x, y - size, x + size, y, x - size, y);
+        g.fillTriangle(x, y + size, x + size, y, x - size, y);
+      }
+      else g.fillCircle(x, y, size * 0.85);
+    };
+    for (const o of this.live) {
+      const p = this.px(o);
+      switch (o.obj.kind) {
+        case 'grabber':
+          g.fillStyle(C.drone, 0.2 + 0.2 * pulse).fillCircle(p.x, p.y, t * 0.5);
+          g.lineStyle(Math.max(2, t * 0.06), C.drone, 1).lineBetween(p.x - t * 0.2, p.y + t * 0.25, p.x, p.y - t * 0.2).lineBetween(p.x + t * 0.2, p.y + t * 0.25, p.x, p.y - t * 0.2);
+          break;
+        case 'card':
+          g.fillStyle(0xffc24a, 0.25 + 0.2 * pulse).fillCircle(p.x, p.y, t * 0.4);
+          g.fillStyle(0xffc24a, 1).fillRect(p.x - t * 0.22, p.y - t * 0.14, t * 0.44, t * 0.28);
+          break;
+        case 'switch': {
+          const idx = order.indexOf(o.obj.symbol!);
+          const lit = solvedHere || idx < progress;
+          g.fillStyle(0x1b262d, 1).fillCircle(p.x, p.y, t * 0.4);
+          g.lineStyle(Math.max(2, t * 0.05), lit ? C.open : 0xe04bff, 1).strokeCircle(p.x, p.y, t * 0.4);
+          symbol(p.x, p.y, o.obj.symbol!, t * 0.18, lit ? C.open : 0xe04bff);
+          break;
+        }
+        case 'code': {
+          // Tablica na dolnej ścianie: kolejność symboli.
+          g.fillStyle(0x0b1c25, 1).fillRect(p.x - t * 1.1, p.y - t * 0.25, t * 2.2, t * 0.5);
+          order.forEach((sym, i) => symbol(p.x - t * 0.7 + i * t * 0.7, p.y, sym, t * 0.14, i < progress || solvedHere ? C.open : 0xe04bff));
+          break;
+        }
+        case 'plate':
+          g.lineStyle(Math.max(2, t * 0.06), solvedHere ? C.open : 0xe04bff, 1).strokeRect(p.x - t * 0.5, p.y - t * 0.5, t, t);
+          g.fillStyle(solvedHere ? C.open : 0xe04bff, 0.15).fillRect(p.x - t * 0.5, p.y - t * 0.5, t, t);
+          break;
+        case 'socket': {
+          const done = w.solved.includes(o.obj.forRoom!);
+          g.lineStyle(Math.max(2, t * 0.06), done ? C.open : 0x8a5cff, 1).strokeCircle(p.x, p.y, t * 0.4);
+          break;
+        }
+        case 'laser': {
+          const st = this.laserOn(o, now);
+          const top = this.px({ x: o.x, y: 0 });
+          const bot = this.px({ x: o.x, y: ROOM_ROWS });
+          g.fillStyle(0x5a2030, 1).fillRect(top.x - t * 0.2, top.y - t * 0.12, t * 0.4, t * 0.12).fillRect(bot.x - t * 0.2, bot.y, t * 0.4, t * 0.12);
+          if (st === 'on') {
+            g.lineStyle(t * 0.16, 0xff2244, 0.35).lineBetween(top.x, top.y, bot.x, bot.y);
+            g.lineStyle(t * 0.05, 0xffd0d8, 1).lineBetween(top.x, top.y, bot.x, bot.y);
+          } else if (st === 'warn' && Math.floor(now / 80) % 2 === 0) {
+            g.lineStyle(t * 0.03, 0xff2244, 0.6).lineBetween(top.x, top.y, bot.x, bot.y);
+          }
+          break;
+        }
+        default:
+          this.drawGrabbable(g, o.obj.kind, p.x, p.y);
+      }
+    }
+    // Zainstalowane maszyny na starcie.
+    if (this.run.roomId === this.map.startId) {
+      for (const m of ['teleporter', 'repair'] as const) {
+        if (!w.story[m]) continue;
+        const p = this.px(INSTALL_SPOT[m]);
+        this.drawGrabbable(g, m, p.x, p.y);
+        g.lineStyle(Math.max(1, t * 0.03), 0xffc24a, 0.3 + 0.3 * pulse).strokeCircle(p.x, p.y, t * 1.2);
+      }
+    }
+    // Niesiony obiekt przed dronem.
+    if (w.carried) {
+      const k = findObject(this.map, w.carried).kind;
+      const p = this.px({ x: this.pos.x + Math.cos(this.facing) * 0.75, y: this.pos.y + Math.sin(this.facing) * 0.75 });
+      g.lineStyle(Math.max(1, t * 0.03), C.drone, 0.7).lineBetween(this.px(this.pos).x, this.px(this.pos).y, p.x, p.y);
+      this.drawGrabbable(g, k, p.x, p.y);
+    }
+  }
+
+  private drawGrabbable(g: Phaser.GameObjects.Graphics, kind: string, x: number, y: number) {
+    const t = this.layout.tile;
+    if (kind === 'crate') {
+      g.fillStyle(0x6b5233, 1).fillRect(x - t * 0.38, y - t * 0.38, t * 0.76, t * 0.76);
+      g.lineStyle(Math.max(1, t * 0.04), 0x9c7a4a, 1).strokeRect(x - t * 0.38, y - t * 0.38, t * 0.76, t * 0.76).lineBetween(x - t * 0.38, y - t * 0.38, x + t * 0.38, y + t * 0.38);
+    } else if (kind === 'cell') {
+      g.fillStyle(0x8a5cff, 0.3).fillCircle(x, y, t * 0.4);
+      g.fillStyle(0x2a1a4a, 1).fillRoundedRect(x - t * 0.16, y - t * 0.3, t * 0.32, t * 0.6, t * 0.08);
+      g.fillStyle(0xc6a8ff, 1).fillRect(x - t * 0.08, y - t * 0.18, t * 0.16, t * 0.36);
+    } else if (kind === 'teleporter') {
+      g.fillStyle(0x1b262d, 1).fillCircle(x, y, t * 0.55);
+      g.lineStyle(Math.max(2, t * 0.06), 0xffc24a, 1).strokeCircle(x, y, t * 0.55).strokeCircle(x, y, t * 0.3);
+    } else if (kind === 'repair') {
+      g.fillStyle(0x6b5a3e, 1).fillRoundedRect(x - t * 0.35, y - t * 0.35, t * 0.7, t * 0.7, t * 0.1);
+      g.fillStyle(0xffe066, 1).fillCircle(x, y - t * 0.05, t * 0.12);
+    }
   }
 
   private checkExit() {
@@ -684,8 +1098,7 @@ export class RoomScene extends Phaser.Scene {
     }
     if (specials.includes('slow')) cur = { ...cur, slowUntil: now + 1500 };
     if (specials.includes('knockback')) {
-      cur = pushAway(cur, from, KNOCKBACK_BY_WEIGHT[cur.weight] * 0.5);
-      this.clampEnemy(cur);
+      cur = pushAway(cur, from, KNOCKBACK_BY_WEIGHT[cur.weight] * 0.5, now);
     }
     this.enemies = this.enemies.map((x) => (x.uid === cur.uid ? cur : x));
   }
@@ -874,6 +1287,9 @@ export class RoomScene extends Phaser.Scene {
       g.fillRect(p.x - (s.size * t) / 2, p.y - (s.size * t * 0.2), s.size * t, s.size * t * 0.4);
     }
 
+    this.drawDoors(g);
+    this.drawObjects(g, now);
+
     // Łup: skrzynka w kolorze rzadkości (biały / niebieski / złoty).
     const pulse = 0.5 + 0.5 * Math.sin(now / 250);
     for (const d of this.run.drops[this.run.roomId] ?? []) {
@@ -962,14 +1378,36 @@ export class RoomScene extends Phaser.Scene {
     }
 
     const dp = this.px(this.pos);
+    // Tarcza energetyczna: im mniej mocy, tym słabsza poświata; błysk przy trafieniu.
+    const sf = this.vitals.maxShield ? this.vitals.shield / this.vitals.maxShield : 0;
+    if (sf > 0 && !this.deadUntil) {
+      const hit = now < this.hurtUntil + 80 ? 0.35 : 0;
+      g.fillStyle(0x3aa8ff, (0.05 + 0.1 * sf + hit * sf) * (this.tele ? 0.3 : 1)).fillCircle(dp.x, dp.y, t * 0.6);
+      g.lineStyle(Math.max(1, t * 0.03), 0x8fd0ff, 0.15 + 0.5 * sf + hit).strokeCircle(dp.x, dp.y, t * 0.6);
+    }
+    if (this.tele) {
+      // Teleport: dron rozmywa się w słupie światła.
+      const k = Math.min(1, (now - this.tele.t0) / 450);
+      const vis = this.tele.phase === 'out' ? 1 - k : k;
+      g.fillStyle(0x8fe3ff, 0.35 * (1 - Math.abs(vis - 0.5) * 2) + 0.1).fillCircle(dp.x, dp.y, t * (0.5 + 0.4 * (1 - vis)));
+      g.lineStyle(Math.max(2, t * 0.05), 0xe8ffff, 0.8).strokeCircle(dp.x, dp.y, t * (0.9 - 0.4 * vis));
+    }
     if (now < this.invulnerableUntil) {
       g.lineStyle(Math.max(2, t * 0.06), 0x8fe3ff, 0.5 + 0.4 * pulse).strokeCircle(dp.x, dp.y, t * 0.65);
     }
-    this.droneG.setPosition(dp.x, dp.y).setRotation(this.facing).setAlpha(now < this.hurtUntil ? 0.4 : 1);
+    let alpha = now < this.hurtUntil ? 0.4 : 1;
+    let scale = 1;
+    if (this.tele) {
+      const k = Math.min(1, (now - this.tele.t0) / 450);
+      const vis = this.tele.phase === 'out' ? 1 - k : k;
+      alpha *= vis;
+      scale = 0.6 + 0.4 * vis;
+    }
+    this.droneG.setPosition(dp.x, dp.y).setRotation(this.facing).setAlpha(alpha).setScale(scale);
     this.droneG.setVisible(!this.deadUntil);
 
     const r = this.run;
-    const info = `M3 · odkryte ${r.visited.length}/${this.map.rooms.length} · poz. ${r.level} · EXP ${r.xp}/${xpToNext(r.level)} · ${r.cash} $`;
+    const info = `M4 · podrozdz. ${r.subchapter} · odkryte ${r.visited.length}/${this.map.rooms.length} · poz. ${r.level} · EXP ${r.xp}/${xpToNext(r.level)} · ${r.cash} $`;
     this.hud.draw(this.vitals, info, now);
   }
 }

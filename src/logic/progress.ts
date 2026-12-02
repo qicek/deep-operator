@@ -1,12 +1,13 @@
 import { starterGear, type Gear } from './gear';
 import type { Item } from './items';
 import { distancesFrom, type FloorMap } from './mapgen';
+import { dropOnDeath, emptyWorld, type WorldState } from './world';
 
 export type Drop = { item: Item; x: number; y: number };
 
 /** Stan przebiegu podrozdziału — w całości zapisywany po każdym pokoju. */
 export type RunState = {
-  version: 2;
+  version: 3;
   seed: string;
   /** Numer kolejnej mapy (podrozdziału) w tym przejściu — od niego zależą P2/P3. */
   subchapter: number;
@@ -32,6 +33,11 @@ export type RunState = {
   chargesUsed: number;
   /** Niepodniesiony łup w pokojach. */
   drops: Record<number, Drop[]>;
+  /** Fabuła, zagadki i przenoszone obiekty. */
+  world: WorldState;
+  /** Odświeżenie asortymentu teleportera (rośnie po każdym zaliczonym celu). */
+  shopRefresh: number;
+  shopBought: number[];
 };
 
 export const ROOM_CLEAR_XP = 5;
@@ -42,7 +48,7 @@ export const RETAKE_ON_FALL = 1;
 
 export function newRun(map: FloorMap): RunState {
   return {
-    version: 2,
+    version: 3,
     seed: map.seed,
     subchapter: 1,
     roomId: map.startId,
@@ -61,6 +67,9 @@ export function newRun(map: FloorMap): RunState {
     shield: null,
     chargesUsed: 0,
     drops: {},
+    world: emptyWorld(),
+    shopRefresh: 0,
+    shopBought: [],
   };
 }
 
@@ -76,6 +85,16 @@ export function nextRun(map: FloorMap, prev: RunState): RunState {
     kills: prev.kills,
     armor: prev.armor,
     shield: prev.shield,
+    // Fabuła trwa: chwytak zostaje, a po podrozdziale 2 maszyny stoją na każdym starcie.
+    world: {
+      ...emptyWorld(),
+      story: {
+        grabber: true,
+        teleporter: prev.world.story.teleporter || prev.subchapter >= 2,
+        repair: prev.world.story.repair || prev.subchapter >= 2,
+      },
+    },
+    shopRefresh: prev.shopRefresh + 1,
   };
 }
 
@@ -132,6 +151,7 @@ export function onRoomCleared(
     retaken: s.retaken.filter((id) => id !== roomId),
     activePads: room.pad && !s.activePads.includes(roomId) ? [...s.activePads, roomId] : s.activePads,
     completed: s.completed || room.goal,
+    shopRefresh: room.goal ? s.shopRefresh + 1 : s.shopRefresh,
   };
   if (!isRewardable(s, roomId)) return { state, xp: 0, cash: 0, levelsGained: 0 };
   const xp = loot.xp + ROOM_CLEAR_XP;
@@ -170,6 +190,8 @@ export function onDeath(
       cleared: s.cleared.filter((id) => !retakenIds.includes(id)),
       retaken: [...s.retaken.filter((id) => !retakenIds.includes(id)), ...retakenIds],
       roomId: respawnId,
+      // Niesiony obiekt wraca na swoje miejsce.
+      world: dropOnDeath(s.world),
       // Naprawa drona po zniszczeniu: pełny pancerz i tarcza, ładunki odnowione.
       armor: null,
       shield: null,

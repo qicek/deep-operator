@@ -33,7 +33,7 @@ export const WELDER = {
   hp: 20,
   speed: 2,
   range: 7,
-  fireEveryMs: 2200,
+  fireEveryMs: 1800,
   shotDamage: 6,
   shotSpeed: 5,
   radius: 0.3,

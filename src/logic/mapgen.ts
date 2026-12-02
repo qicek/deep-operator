@@ -18,6 +18,45 @@ export type MapRoom = {
   /** Pokój na głównej ścieżce start → cel. */
   spine: boolean;
   spawn: [EnemyKind, number, number][];
+  /** Zagadka blokująca drzwi „do przodu” (w stronę celu). */
+  gate: { side: Side; kind: GateKind } | null;
+  objects: RoomObject[];
+  /** Podrozdział 1: tu wypada pewny med-kit. */
+  medkit: boolean;
+};
+
+export type GateKind = 'card' | 'switches' | 'plate' | 'cell';
+export type ObjectKind =
+  | 'grabber' // chwytak do odzyskania (podrozdział 1)
+  | 'teleporter' // maszyna do przeniesienia (podrozdział 2)
+  | 'repair' // C.Z.O.K.O. do przeniesienia (podrozdział 2)
+  | 'card' // karta-klucz
+  | 'switch' // przełącznik z symbolem (kolejność)
+  | 'code' // tablica z kolejnością symboli na ścianie
+  | 'crate' // skrzynia do położenia na płycie
+  | 'plate' // płyta naciskowa
+  | 'cell' // ogniwo zasilania
+  | 'socket' // gniazdo na ogniwo
+  | 'laser'; // kurtyna laserowa (pionowa, cykliczna)
+export type RoomObject = {
+  kind: ObjectKind;
+  x: number;
+  y: number;
+  /** Przełącznik: symbol 0–2. Tablica: kolejność symboli. Karta / ogniwo: pokój z bramą. */
+  symbol?: number;
+  order?: number[];
+  forRoom?: number;
+  /** Laser: okres i przesunięcie fazy (ms). */
+  period?: number;
+  phase?: number;
+};
+
+/** Obiekty, które da się złapać chwytakiem. */
+export const GRABBABLE: ObjectKind[] = ['crate', 'cell', 'teleporter', 'repair'];
+/** Stałe miejsca maszyn w pokoju startowym. */
+export const INSTALL_SPOT: Record<'teleporter' | 'repair', { x: number; y: number }> = {
+  teleporter: { x: 4, y: 2.5 },
+  repair: { x: 15, y: 2.5 },
 };
 
 export type FloorMap = { seed: string; rooms: MapRoom[]; startId: number; goalId: number };
@@ -25,8 +64,9 @@ export type FloorMap = { seed: string; rooms: MapRoom[]; startId: number; goalId
 export const STEP: Record<Side, [number, number]> = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] };
 const SIDES: Side[] = ['n', 'e', 's', 'w'];
 const OPP: Record<Side, Side> = { n: 's', s: 'n', e: 'w', w: 'e' };
+export const OPP_SIDE = OPP;
 
-export type GenOptions = { rooms?: number; pads?: number; loops?: number; spineShare?: number };
+export type GenOptions = { rooms?: number; pads?: number; loops?: number; spineShare?: number; subchapter?: number };
 
 /** Najmniejsza odległość (w pokojach) pierwszego padu od startu. */
 export const MIN_PAD_DEPTH = 4;
@@ -58,6 +98,9 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
       goal: false,
       spine,
       spawn: [],
+      gate: null,
+      objects: [],
+      medkit: false,
     };
     rooms.push(r);
     byPos.set(key(gx, gy), r);
@@ -147,6 +190,9 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
     chosen.padPos = padSpot(rng, chosen);
   }
 
+  // 5. Fabuła i zagadki zależne od podrozdziału.
+  placeStoryAndPuzzles(rng, rooms, spineLen, opts.subchapter ?? 1);
+
   // Wrogowie: więcej w dalszych pokojach.
   const maxDepth = Math.max(...depth);
   for (const r of rooms) {
@@ -155,6 +201,127 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
   }
 
   return { seed, rooms, startId: 0, goalId: goal.id };
+}
+
+/** Wolne miejsce w pokoju: z dala od drzwi, padu i innych obiektów. */
+function freeSpot(rng: Rng, r: MapRoom, minDoor = 3.5): { x: number; y: number } {
+  const doors = (Object.keys(r.doors) as Side[]).filter((s) => r.doors[s]).map(doorPoint);
+  for (let i = 0; i < 300; i++) {
+    const x = randInt(rng, 20, 170) / 10;
+    const y = randInt(rng, 15, 85) / 10;
+    if (doors.some((d) => Math.hypot(d.x - x, d.y - y) < minDoor)) continue;
+    if (r.padPos && Math.hypot(r.padPos.x - x, r.padPos.y - y) < 2.5) continue;
+    if (r.objects.some((o) => o.kind !== 'laser' && Math.hypot(o.x - x, o.y - y) < 2.2)) continue;
+    if (r.objects.some((o) => o.kind === 'laser' && Math.abs(o.x - x) < 1.5)) continue;
+    return { x, y };
+  }
+  return { x: 9.5, y: 5 };
+}
+
+/** Strona drzwi z pokoju `a` do sąsiada `b`. */
+function sideBetween(a: MapRoom, b: MapRoom): Side {
+  return SIDES.find((s) => a.gx + STEP[s][0] === b.gx && a.gy + STEP[s][1] === b.gy)!;
+}
+
+/** Pokoje osiągalne ze startu, gdy drzwi bramy `gateRoom` → do przodu są zamknięte. */
+export function reachableBefore(rooms: MapRoom[], gateRoom: MapRoom): MapRoom[] {
+  const pos = new Map(rooms.map((r) => [`${r.gx},${r.gy}`, r]));
+  const seen = new Set([0]);
+  const q = [rooms[0]];
+  while (q.length) {
+    const r = q.shift()!;
+    for (const s of SIDES) {
+      if (!r.doors[s]) continue;
+      if (r === gateRoom && gateRoom.gate?.side === s) continue;
+      const n = pos.get(`${r.gx + STEP[s][0]},${r.gy + STEP[s][1]}`)!;
+      if (n === gateRoom && gateRoom.gate && OPP[s] === gateRoom.gate.side) continue;
+      if (!seen.has(n.id)) {
+        seen.add(n.id);
+        q.push(n);
+      }
+    }
+  }
+  return rooms.filter((r) => seen.has(r.id));
+}
+
+/**
+ * Fabuła i zagadki (założenia §3, §7):
+ * podrozdział 1 — chwytak + pewny med-kit; podrozdział 2 — teleporter i C.Z.O.K.O. do przeniesienia.
+ * Bramy na głównej ścieżce: przełączniki, karta-klucz, a od podrozdziału 2 (z chwytakiem) płyta i ogniwo.
+ */
+function placeStoryAndPuzzles(rng: Rng, rooms: MapRoom[], spineLen: number, sub: number) {
+  const spine = rooms.slice(0, spineLen); // pokoje ścieżki mają id 0..spineLen-1 w kolejności
+  const at = (frac: number) => spine[Math.min(spineLen - 2, Math.max(1, Math.round(spineLen * frac)))];
+
+  if (sub === 1) {
+    at(0.5).medkit = true;
+    const g = at(0.6);
+    g.objects.push({ kind: 'grabber', ...freeSpot(rng, g) });
+  }
+  if (sub === 2) {
+    const t = at(0.35);
+    t.objects.push({ kind: 'teleporter', ...freeSpot(rng, t) });
+    const before = rooms.filter((r) => !r.spine && r.depth > 2 && r.depth < spine[Math.round(spineLen * 0.75)].depth);
+    const rr = before.length ? pick(rng, before) : at(0.6);
+    rr.objects.push({ kind: 'repair', ...freeSpot(rng, rr) });
+  }
+
+  // Bramy: rodzaje i miejsca na ścieżce.
+  const kinds: [GateKind, number][] =
+    sub === 1
+      ? [
+          ['switches', 0.3],
+          ['card', 0.75],
+        ]
+      : [
+          ['switches', 0.25],
+          ['plate', 0.45],
+          ['card', 0.65],
+          ['cell', 0.85],
+        ];
+  const used = new Set<number>();
+  for (const [kind, frac] of kinds) {
+    let room = at(frac);
+    while (used.has(room.id) || room.goal) room = spine[room.id + 1] ?? room;
+    if (used.has(room.id) || room.goal) continue;
+    used.add(room.id);
+    const forward = spine[room.id + 1];
+    room.gate = { side: sideBetween(room, forward), kind };
+    if (kind === 'switches') {
+      const order = [0, 1, 2].sort(() => rng() - 0.5);
+      for (let i = 0; i < 3; i++) room.objects.push({ kind: 'switch', symbol: i, ...freeSpot(rng, room, 2.5) });
+      // Tablica z kolejnością na dolnej ścianie (po prawej; lewą stronę zajmuje opis HUD).
+      room.objects.push({ kind: 'code', order, x: 14.5, y: ROOM_ROWS + 0.37 });
+    } else if (kind === 'plate') {
+      const plate = freeSpot(rng, room);
+      room.objects.push({ kind: 'plate', ...plate });
+      let crate = freeSpot(rng, room);
+      for (let i = 0; i < 20 && Math.hypot(crate.x - plate.x, crate.y - plate.y) < 5; i++) crate = freeSpot(rng, room);
+      room.objects.push({ kind: 'crate', ...crate });
+    } else {
+      // Karta / ogniwo leżą w pokoju osiągalnym przed bramą (najchętniej w odnodze).
+      const reach = reachableBefore(rooms, room).filter((r) => r.id !== 0 && r.id !== room.id);
+      const branch = reach.filter((r) => !r.spine);
+      const host = branch.length ? pick(rng, branch) : reach.length ? pick(rng, reach) : spine[1];
+      host.objects.push({ kind, forRoom: room.id, ...freeSpot(rng, host) });
+      if (kind === 'cell') {
+        const d = doorPoint(room.gate.side);
+        room.objects.push({
+          kind: 'socket',
+          forRoom: room.id,
+          x: Math.min(ROOM_COLS - 1, Math.max(1, d.x + (d.x === 0 ? 1.5 : d.x === ROOM_COLS ? -1.5 : 2))),
+          y: Math.min(ROOM_ROWS - 1, Math.max(1, d.y + (d.y === 0 ? 1.5 : d.y === ROOM_ROWS ? -1.5 : 0))),
+        });
+      }
+    }
+  }
+
+  // Kurtyny laserowe w kilku pokojach bez zagadek i fabuły.
+  const free = rooms.filter((r) => r.id !== 0 && !r.gate && !r.objects.length && !r.pad);
+  for (let i = 0; i < Math.min(3, free.length); i++) {
+    const r = free.splice(Math.floor(rng() * free.length), 1)[0];
+    r.objects.push({ kind: 'laser', x: pick(rng, [6.5, 12.5]), y: 0, period: 3200, phase: Math.floor(rng() * 3200) });
+  }
 }
 
 /** Miejsce padu: z dala od drzwi i nie zawsze na środku pokoju. */
@@ -173,7 +340,7 @@ function padSpot(rng: Rng, r: MapRoom) {
 }
 
 function spawnFor(rng: Rng, r: MapRoom, maxDepth: number): [EnemyKind, number, number][] {
-  const n = Math.min(6, 2 + Math.floor((r.depth / Math.max(1, maxDepth)) * 4) + (r.goal ? 1 : 0));
+  const n = Math.min(7, 3 + Math.floor((r.depth / Math.max(1, maxDepth)) * 4) + (r.goal ? 1 : 0));
   const out: [EnemyKind, number, number][] = [];
   // Punkty wejścia (drzwi) — wrogowie nie stoją tuż przy nich.
   const entries = (Object.keys(r.doors) as Side[])
@@ -185,6 +352,8 @@ function spawnFor(rng: Rng, r: MapRoom, maxDepth: number): [EnemyKind, number, n
     const y = randInt(rng, 15, (ROOM_ROWS - 1.5) * 10) / 10;
     if (entries.some((p) => Math.hypot(p.x - x, p.y - y) < 4)) continue;
     if (r.padPos && Math.hypot(r.padPos.x - x, r.padPos.y - y) < 2.5) continue;
+    if (r.objects.some((o) => o.kind !== 'laser' && o.kind !== 'code' && Math.hypot(o.x - x, o.y - y) < 2)) continue;
+    if (r.objects.some((o) => o.kind === 'laser' && Math.abs(o.x - x) < 1.2)) continue;
     if (out.some(([, ox, oy]) => Math.hypot(ox - x, oy - y) < 1.5)) continue;
     out.push([rng() < 0.6 ? 'welder' : 'scraper', x, y]);
   }

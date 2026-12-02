@@ -8,6 +8,8 @@ import { inRect, type Rect } from '../logic/types';
 
 type Cell = { ref: SlotRef; rect: Rect; label?: string };
 type Btn = { id: 'equip' | 'unequip' | 'discard' | 'close'; rect: Rect; label: string; danger?: boolean };
+export type InvResult = { kind: 'close' } | { kind: 'changed' } | { kind: 'discarded'; item: Item } | null;
+type Drag = { from: SlotRef; x0: number; y0: number; x: number; y: number; moved: boolean };
 
 const RARITY_FILL = { common: 0xc9d3d8, rare: 0x2f6fd6, unique: 0xd4a017 };
 const RARITY_TEXT = { common: '#0b1c25', rare: '#ffffff', unique: '#1a1200' };
@@ -31,9 +33,14 @@ export class InventoryOverlay {
   private run!: RunState;
   private vitals!: Vitals;
   private mult = 1;
+  private drag: Drag | null = null;
+  private ghostG: Phaser.GameObjects.Graphics;
+  private ghostText: Phaser.GameObjects.Text;
 
   constructor(private scene: Phaser.Scene) {
     this.g = scene.add.graphics().setDepth(400).setVisible(false);
+    this.ghostG = scene.add.graphics().setDepth(410).setVisible(false);
+    this.ghostText = scene.add.text(0, 0, '', { fontFamily: 'monospace', color: '#0b1c25' }).setOrigin(0.5).setDepth(411).setVisible(false);
   }
 
   show(layout: Layout, run: RunState, vitals: Vitals, damageMult: number) {
@@ -51,6 +58,7 @@ export class InventoryOverlay {
   hide() {
     if (!this.open) return;
     this.open = false;
+    this.endGhost();
     this.g.setVisible(false).clear();
     this.texts.forEach((t) => t.destroy());
     this.texts = [];
@@ -60,15 +68,54 @@ export class InventoryOverlay {
     return ref ? (this.gear[ref.area][ref.index] ?? null) : null;
   }
 
-  hit(x: number, y: number, _now: number): 'close' | 'changed' | null {
+  /** Dotyk: przycisk albo początek przeciągania przedmiotu. */
+  pointerDown(x: number, y: number): InvResult {
     const b = this.buttons.find((b) => inRect(b.rect, x, y));
     if (b) return this.onButton(b.id);
     const c = this.cells.find((c) => inRect(c.rect, x, y));
-    if (!c) return null;
+    if (c && this.item(c.ref)) this.drag = { from: c.ref, x0: x, y0: y, x, y, moved: false };
+    else if (c) return this.tapCell(c);
+    return null;
+  }
+
+  pointerMove(x: number, y: number) {
+    if (!this.drag) return;
+    this.drag.x = x;
+    this.drag.y = y;
+    if (!this.drag.moved && Math.hypot(x - this.drag.x0, y - this.drag.y0) > this.layout.tile * 0.15) this.drag.moved = true;
+    if (this.drag.moved) this.drawGhost();
+  }
+
+  /** Puszczenie: upuszczenie na gnieździe (przeciąganie) albo zwykłe stuknięcie. */
+  pointerUp(x: number, y: number): InvResult {
+    const d = this.drag;
+    this.drag = null;
+    this.endGhost();
+    if (!d) return null;
+    const c = this.cells.find((c) => inRect(c.rect, x, y));
+    if (!d.moved) {
+      const from = this.cells.find((cc) => cc.ref.area === d.from.area && cc.ref.index === d.from.index)!;
+      return this.tapCell(from);
+    }
+    if (!c || (c.ref.area === d.from.area && c.ref.index === d.from.index)) return null;
+    const r = moveItem(this.gear, d.from, c.ref);
+    this.message = r.error ?? '';
+    if (r.error) {
+      this.build();
+      return null;
+    }
+    this.gear = r.gear;
+    this.selected = c.ref;
+    this.build();
+    return { kind: 'changed' };
+  }
+
+  /** Stuknięcie: zaznacza przedmiot (opis), drugie stuknięcie innego miejsca przenosi. */
+  private tapCell(c: Cell): InvResult {
     this.confirmDiscard = false;
     const it = this.item(c.ref);
-    if (!this.selected) {
-      if (it) this.selected = c.ref;
+    if (!this.selected || !this.item(this.selected)) {
+      this.selected = it ? c.ref : null;
       this.message = '';
       this.build();
       return null;
@@ -78,23 +125,55 @@ export class InventoryOverlay {
       this.build();
       return null;
     }
+    if (it) {
+      // Stuknięcie innego przedmiotu: zmiana zaznaczenia (przenosimy przeciąganiem).
+      this.selected = c.ref;
+      this.message = '';
+      this.build();
+      return null;
+    }
     const r = moveItem(this.gear, this.selected, c.ref);
     this.message = r.error ?? '';
     if (r.error) {
-      // Nieudane przeniesienie: zaznacz to, co stuknięto (jeśli jest tam przedmiot).
-      this.selected = it ? c.ref : this.selected;
       this.build();
       return null;
     }
     this.gear = r.gear;
-    this.selected = null;
+    this.selected = c.ref;
     this.build();
-    return 'changed';
+    return { kind: 'changed' };
   }
 
-  private onButton(id: Btn['id']): 'close' | 'changed' | null {
-    if (id === 'close') return 'close';
+  private drawGhost() {
+    const d = this.drag!;
+    const it = this.item(d.from);
+    if (!it) return;
+    const cell = this.cells.find((c) => c.ref.area === d.from.area && c.ref.index === d.from.index)!;
+    const w = cell.rect.w;
+    const t = this.layout.tile;
+    this.ghostG.setVisible(true).clear();
+    this.ghostG.fillStyle(RARITY_FILL[it.rarity], 0.9).fillRoundedRect(d.x - w / 2, d.y - w / 2, w, w, t * 0.08);
+    this.ghostG.lineStyle(Math.max(3, t * 0.06), 0xe04bff, 1).strokeRoundedRect(d.x - w / 2, d.y - w / 2, w, w, t * 0.08);
+    // Podświetlenie miejsca docelowego.
+    const target = this.cells.find((c) => inRect(c.rect, d.x, d.y));
+    if (target) this.ghostG.lineStyle(Math.max(3, t * 0.06), 0x7dffa8, 1).strokeRoundedRect(target.rect.x, target.rect.y, target.rect.w, target.rect.h, t * 0.08);
+    this.ghostText
+      .setVisible(true)
+      .setText(SHORT[it.type])
+      .setColor(RARITY_TEXT[it.rarity])
+      .setFontSize(Math.round(w * 0.28))
+      .setPosition(d.x, d.y);
+  }
+
+  private endGhost() {
+    this.ghostG.setVisible(false).clear();
+    this.ghostText.setVisible(false);
+  }
+
+  private onButton(id: Btn['id']): InvResult {
+    if (id === 'close') return { kind: 'close' };
     if (!this.selected) return null;
+    const discarded = this.item(this.selected);
     let r: { gear: Gear; error?: string };
     if (id === 'discard') {
       if (!this.confirmDiscard) {
@@ -114,7 +193,7 @@ export class InventoryOverlay {
     this.gear = r.gear;
     this.selected = null;
     this.build();
-    return 'changed';
+    return id === 'discard' && discarded ? { kind: 'discarded', item: discarded } : { kind: 'changed' };
   }
 
   // ---------- rysowanie ----------
@@ -152,7 +231,7 @@ export class InventoryOverlay {
 
     // Nagłówek i zamknięcie.
     this.text(area.x + pad, area.y + pad, 'EKWIPUNEK', t * 0.32, '#bff6ff');
-    const close = { x: area.x + area.w - pad - t * 1.3, y: area.y + pad * 0.6, w: t * 1.3, h: headH - pad };
+    const close = { x: area.x + area.w - t * 0.6 - t * 1.4, y: area.y + t * 0.35, w: t * 1.4, h: t * 0.6 };
     this.buttons.push({ id: 'close', rect: close, label: '✕ ZAMKNIJ' });
 
     // Plecak 3 × 7 na środku.
@@ -220,7 +299,7 @@ export class InventoryOverlay {
     this.text(
       area.x + pad,
       area.y + area.h - legendH + t * 0.1,
-      'P1–P3 = poziom przedmiotu · tło: jasne zwykły / niebieskie rzadki / złote unikat · ★ umiejętność specjalna · stuknij przedmiot, potem gniazdo',
+      'P1–P3 = poziom przedmiotu · tło: jasne zwykły / niebieskie rzadki / złote unikat · ★ umiejętność specjalna · przeciągnij przedmiot do gniazda',
       t * 0.17,
       '#6fb7c4',
     );
@@ -274,7 +353,7 @@ export class InventoryOverlay {
     g.lineStyle(Math.max(1, t * 0.02), 0x1f3a46, 1).strokeRoundedRect(x - t * 0.1, y - t * 0.1, w + t * 0.2, bottom - y + t * 0.1, t * 0.1);
     const it = this.item(this.selected);
     if (!it) {
-      this.text(x, y, this.message || 'Stuknij przedmiot, żeby zobaczyć opis.', fs * 0.85, this.message ? '#ff8899' : '#6fb7c4').setWordWrapWidth(w);
+      this.text(x, y, this.message || 'Stuknij przedmiot, żeby zobaczyć opis. Przeciągnij, żeby założyć.', fs * 0.85, this.message ? '#ff8899' : '#6fb7c4').setWordWrapWidth(w);
       return;
     }
     this.text(x, y, itemName(it).toUpperCase(), fs, '#ffc24a').setWordWrapWidth(w);

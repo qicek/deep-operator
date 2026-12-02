@@ -41,7 +41,7 @@ describe('generateFloor', () => {
       expect(pads.length).toBe(3);
       expect(pads.every((r) => r.id !== 0 && !r.goal && r.depth >= 4 && r.padPos)).toBe(true);
       // Wrogowie nie stoją przy drzwiach.
-      for (const r of m.rooms) expect(r.spawn.length).toBeLessThanOrEqual(6);
+      for (const r of m.rooms) expect(r.spawn.length).toBeLessThanOrEqual(7);
     });
   }
 });

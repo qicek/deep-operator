@@ -11,10 +11,10 @@ describe('Spawacz', () => {
     expect(vdist(e.pos, player)).toBeCloseTo(3.5, 1);
   });
 
-  it('strzela co 2,2 s w stronę gracza (6 obr., 5 pól/s)', () => {
+  it('strzela co 1,8 s w stronę gracza (6 obr., 5 pól/s)', () => {
     let e = { ...spawnEnemy('welder', { x: 5, y: 0 }), fireCd: 0 };
     const shots = [];
-    for (let t = 0; t < 4000; t += 10) {
+    for (let t = 0; t < 3000; t += 10) {
       const r = stepEnemy(e, player, 10);
       e = r.e;
       if (r.shot) shots.push(r.shot);
@@ -41,7 +41,10 @@ describe('kontakt', () => {
     const e = spawnEnemy('welder', { x: 0.5, y: 0 });
     const a = onContact(e, player, 1000);
     expect(a.damage).toBe(8);
-    expect(a.e.pos.x).toBeCloseTo(1.5);
+    // Odrzut jest płynny: po 200 ms wróg jest 1 pole dalej.
+    let k = a.e;
+    for (let t = 1000; t < 1200; t += 10) k = stepEnemy(k, player, 10, t).e;
+    expect(k.pos.x).toBeCloseTo(1.5);
     expect(onContact(a.e, player, 1200).damage).toBe(0);
     expect(onContact(a.e, player, 1500).damage).toBe(8);
   });
@@ -49,7 +52,9 @@ describe('kontakt', () => {
   it('Skrobak (lekki) odrzucony o 2 pola i wybucha przy 3. uderzeniu', () => {
     let e = spawnEnemy('scraper', { x: 0.5, y: 0 });
     const a = onContact(e, player, 1000);
-    expect(a.e.pos.x).toBeCloseTo(2.5);
+    let k = a.e;
+    for (let t = 1000; t < 1200; t += 10) k = stepEnemy(k, player, 10, t).e;
+    expect(k.pos.x).toBeCloseTo(2.5);
     e = onContact(a.e, player, 2000).e;
     const c = onContact(e, player, 3000);
     expect(c.exploded).toBe(true);

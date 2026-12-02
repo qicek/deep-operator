@@ -224,6 +224,9 @@ function weighted<T>(rng: Rng, items: [T, number][]): T {
 }
 
 export type RollContext = {
+  /** Ograniczenie puli (podrozdział 1: tylko broń podstawowa i rozpryskowa, med-kit i płyta). */
+  weapons?: WeaponType[];
+  upgrades?: UpgradeType[];
   /** Numer podrozdziału / mapy (1 = pierwsza). P2 i P3 wypadają dopiero później. */
   subchapter: number;
   /** Postęp na mapie 0–1. */
@@ -251,7 +254,7 @@ export function rollItem(rng: Rng, c: RollContext): Item {
   const tier = rollTier(rng, c);
   const rarity = rollRarity(rng, c.rarityBonus);
   if (rng() < 0.6) {
-    const type = weighted(rng, WEAPON_WEIGHTS);
+    const type = weighted(rng, c.weapons ? WEAPON_WEIGHTS.filter(([t]) => c.weapons!.includes(t)) : WEAPON_WEIGHTS);
     const pool = [...SPECIALS_BY_WEAPON[type]];
     const n = rarity === 'unique' ? 2 : rarity === 'rare' ? 1 : 0;
     const specials: Special[] = [];
@@ -260,11 +263,14 @@ export function rollItem(rng: Rng, c: RollContext): Item {
     if (specials.includes('targetWeakest') && specials.includes('targetStrongest')) specials.pop();
     return makeWeapon(type, tier, rarity, specials);
   }
-  const type = weighted(rng, UPGRADE_WEIGHTS);
+  const type = weighted(rng, c.upgrades ? UPGRADE_WEIGHTS.filter(([t]) => c.upgrades!.includes(t)) : UPGRADE_WEIGHTS);
   // Znaleziona płyta bywa uszkodzona.
   const durability = type === 'plate' && rng() < 0.35 ? round1(0.4 + rng() * 0.5) : 1;
   return makeUpgrade(type, tier, rarity, durability);
 }
+
+/** Pula łupu w podrozdziale 1 (założenia §7). */
+export const SUB1_POOL = { weapons: ['basic', 'spread'] as WeaponType[], upgrades: ['medkit', 'plate'] as UpgradeType[] };
 
 /** Szansa na przedmiot po wyczyszczeniu pokoju (cel = pewny łup). */
 export const LOOT_CHANCE = 0.35;
