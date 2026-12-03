@@ -2,14 +2,15 @@ import * as Phaser from 'phaser';
 import type { Layout } from '../logic/layout';
 import { inRect, type Rect } from '../logic/types';
 
-export type MenuAction = 'new-map' | 'test-sub3' | 'close' | null;
+export type MenuAction = 'new-map' | 'test-sub3' | 'sound' | 'close' | null;
 
 /** Proste menu (zastępcze): nowa mapa z potwierdzeniem, powrót do gry. */
 export class MenuOverlay {
   open = false;
   private g: Phaser.GameObjects.Graphics;
   private texts: Phaser.GameObjects.Text[] = [];
-  private buttons: { id: 'new' | 'test' | 'close'; rect: Rect; label: string }[] = [];
+  private buttons: { id: 'new' | 'test' | 'sound' | 'close'; rect: Rect; label: string }[] = [];
+  private sound = true;
   private confirm = false;
   private layout!: Layout;
 
@@ -17,10 +18,16 @@ export class MenuOverlay {
     this.g = scene.add.graphics().setDepth(300).setVisible(false);
   }
 
-  show(layout: Layout) {
+  show(layout: Layout, sound = true) {
+    this.sound = sound;
     this.open = true;
     this.confirm = false;
     this.layout = layout;
+    this.build();
+  }
+
+  setSound(on: boolean) {
+    this.sound = on;
     this.build();
   }
 
@@ -36,6 +43,7 @@ export class MenuOverlay {
     if (!b) return null;
     if (b.id === 'close') return 'close';
     if (b.id === 'test') return 'test-sub3';
+    if (b.id === 'sound') return 'sound';
     if (!this.confirm) {
       this.confirm = true;
       this.build();
@@ -50,11 +58,12 @@ export class MenuOverlay {
     const w = t * 6;
     const h = t * 1;
     const cx = r.x + r.w / 2;
-    const top = r.y + r.h / 2 - t * 1.6;
+    const top = r.y + t * 1.2;
     this.buttons = [
-      { id: 'new', label: this.confirm ? 'NA PEWNO? STUKNIJ PONOWNIE' : 'NOWA MAPA (od nowa)', rect: { x: cx - w / 2, y: top + t * 0.9, w, h } },
-      { id: 'test', label: 'TEST: podrozdział 3 (sklep, naprawa)', rect: { x: cx - w / 2, y: top + t * 2.2, w, h } },
-      { id: 'close', label: 'WRÓĆ DO GRY', rect: { x: cx - w / 2, y: top + t * 3.5, w, h } },
+      { id: 'close', label: 'WRÓĆ DO GRY', rect: { x: cx - w / 2, y: top + t * 0.9, w, h } },
+      { id: 'sound', label: `DŹWIĘK: ${this.sound ? 'WŁĄCZONY' : 'WYŁĄCZONY'}`, rect: { x: cx - w / 2, y: top + t * 2.2, w, h } },
+      { id: 'test', label: 'TEST: podrozdział 3 (sklep, naprawa)', rect: { x: cx - w / 2, y: top + t * 3.5, w, h } },
+      { id: 'new', label: this.confirm ? 'NA PEWNO? STUKNIJ PONOWNIE' : 'NOWA MAPA (od nowa)', rect: { x: cx - w / 2, y: top + t * 4.8, w, h } },
     ];
     const g = this.g.setVisible(true);
     g.clear();

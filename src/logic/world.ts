@@ -14,6 +14,10 @@ export type WorldState = {
   carried: string | null;
   /** Postęp przełączników w pokoju (ile trafionych w dobrej kolejności). */
   switches: Record<number, number>;
+  /** Rozbite skrzynie. */
+  broken: string[];
+  /** Pokazane jednorazowe podpowiedzi (np. grodź końcowa). */
+  hints: string[];
 };
 
 export const emptyWorld = (): WorldState => ({
@@ -22,6 +26,8 @@ export const emptyWorld = (): WorldState => ({
   moved: {},
   carried: null,
   switches: {},
+  broken: [],
+  hints: [],
 });
 
 export const objKey = (roomId: number, index: number) => `${roomId}:${index}`;
@@ -35,6 +41,7 @@ export function objectsIn(map: FloorMap, w: WorldState, roomId: number): LiveObj
     r.objects.forEach((obj, i) => {
       const key = objKey(r.id, i);
       if (key === w.carried) return;
+      if (w.broken.includes(key)) return;
       const m = w.moved[key];
       const room = m ? m.room : r.id;
       if (room !== roomId) return;
@@ -69,7 +76,7 @@ export type TouchEvent =
   | { kind: 'grabber' }
   | { kind: 'card'; gateRoom: number }
   | { kind: 'switch-ok'; progress: number }
-  | { kind: 'switch-wrong' }
+  | { kind: 'switch-wrong'; spawn: number }
   | { kind: 'solved'; gateRoom: number };
 
 /** Dron dotyka obiektu (przejeżdża po nim). */
@@ -78,12 +85,14 @@ export function touch(map: FloorMap, w: WorldState, roomId: number, o: LiveObjec
   if (o.obj.kind === 'card') return { w: solve(w, o.obj.forRoom!), ev: { kind: 'card', gateRoom: o.obj.forRoom! } };
   if (o.obj.kind === 'switch') {
     if (w.solved.includes(roomId)) return { w, ev: null };
-    const order = map.rooms[roomId].objects.find((x) => x.kind === 'code')!.order!;
+    const order = codeFor(map, roomId)!.order!;
     const progress = w.switches[roomId] ?? 0;
     if (order[progress] !== o.obj.symbol) {
       // Przełącznik już wciśnięty w tej serii — bez kary.
       if (order.slice(0, progress).includes(o.obj.symbol!)) return { w, ev: null };
-      return { w: { ...w, switches: { ...w.switches, [roomId]: 0 } }, ev: { kind: 'switch-wrong' } };
+      // Od podrozdziału 2 zła kolejność wypuszcza wrogów (więcej przy 5 przełącznikach).
+      const spawn = order.length <= 3 ? 0 : order.length === 4 ? 1 : 2;
+      return { w: { ...w, switches: { ...w.switches, [roomId]: 0 } }, ev: { kind: 'switch-wrong', spawn } };
     }
     const next = progress + 1;
     const nw = { ...w, switches: { ...w.switches, [roomId]: next } };
@@ -92,6 +101,17 @@ export function touch(map: FloorMap, w: WorldState, roomId: number, o: LiveObjec
   }
   return { w, ev: null };
 }
+
+/** Tablica z kolejnością przełączników dla pokoju z bramą (może wisieć w innym pokoju). */
+export function codeFor(map: FloorMap, gateRoom: number): RoomObject | undefined {
+  for (const r of map.rooms) {
+    const c = r.objects.find((o) => o.kind === 'code' && o.forRoom === gateRoom);
+    if (c) return c;
+  }
+  return undefined;
+}
+
+export const breakBox = (w: WorldState, key: string): WorldState => (w.broken.includes(key) ? w : { ...w, broken: [...w.broken, key] });
 
 /** Złapanie obiektu chwytakiem. */
 export function grab(w: WorldState, o: LiveObject): WorldState {

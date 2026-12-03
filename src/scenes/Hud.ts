@@ -29,6 +29,8 @@ export class Hud {
   private toast: Phaser.GameObjects.Text;
   private toastUntil = 0;
   private layout!: Layout;
+  /** Wyświetlane wartości pasków (płynnie dążą do faktycznych). */
+  private shown = { shield: -1, armor: -1, at: 0 };
 
   constructor(private scene: Phaser.Scene) {
     this.g = scene.add.graphics().setDepth(100);
@@ -146,8 +148,14 @@ export class Hud {
       g.fillStyle(color, 1).fillRect(x, y, w * Math.max(0, frac), h);
       g.lineStyle(Math.max(1, t * 0.02), 0x6fb7c4, 0.6).strokeRect(x, y, w, h);
     };
-    bar(y1, v.shield / v.maxShield, 0x3aa8ff);
-    bar(y2, v.armor / v.maxArmor, 0xff9a2e);
+    const dt = this.shown.at ? Math.min(0.1, (now - this.shown.at) / 1000) : 1;
+    this.shown.at = now;
+    const ease = (cur: number, target: number, max: number) =>
+      cur < 0 ? target : target > cur ? Math.min(target, cur + max * 0.6 * dt) : Math.max(target, cur - max * 2 * dt);
+    this.shown.shield = ease(this.shown.shield, v.shield, v.maxShield);
+    this.shown.armor = ease(this.shown.armor, v.armor, v.maxArmor);
+    bar(y1, this.shown.shield / v.maxShield, 0x3aa8ff);
+    bar(y2, this.shown.armor / v.maxArmor, 0xff9a2e);
 
     for (const b of this.buttons) {
       g.fillStyle(0x0b2a3a, b.enabled ? 0.9 : 0.5).fillRoundedRect(b.rect.x, b.rect.y, b.rect.w, b.rect.h, t * 0.15);

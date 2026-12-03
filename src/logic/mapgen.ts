@@ -2,6 +2,7 @@ import { ROOM_COLS, ROOM_ROWS } from '../config/balance';
 import type { EnemyKind } from './enemies';
 import type { Neighbors, Side } from './room';
 import { makeRng, pick, randInt, type Rng } from './rng';
+import { distToSegment } from './types';
 
 export type MapRoom = {
   id: number;
@@ -23,6 +24,8 @@ export type MapRoom = {
   objects: RoomObject[];
   /** Podrozdział 1: tu wypada pewny med-kit. */
   medkit: boolean;
+  /** Pokój celu: strona grodzi końcowej (wyjście z podrozdziału). */
+  exit: Side | null;
 };
 
 export type GateKind = 'card' | 'switches' | 'plate' | 'cell';
@@ -37,7 +40,8 @@ export type ObjectKind =
   | 'plate' // płyta naciskowa
   | 'cell' // ogniwo zasilania
   | 'socket' // gniazdo na ogniwo
-  | 'laser'; // kurtyna laserowa (pionowa, cykliczna)
+  | 'box' // skrzynia do rozbicia (gotówka / przedmiot / pułapka) albo przeniesienia
+  | 'laser'; // kurtyna laserowa (odcinek między emiterami, cykliczna)
 export type RoomObject = {
   kind: ObjectKind;
   x: number;
@@ -46,13 +50,15 @@ export type RoomObject = {
   symbol?: number;
   order?: number[];
   forRoom?: number;
-  /** Laser: okres i przesunięcie fazy (ms). */
+  /** Laser: drugi koniec odcinka (emitery na obu końcach), okres i przesunięcie fazy (ms). */
+  x2?: number;
+  y2?: number;
   period?: number;
   phase?: number;
 };
 
 /** Obiekty, które da się złapać chwytakiem. */
-export const GRABBABLE: ObjectKind[] = ['crate', 'cell', 'teleporter', 'repair'];
+export const GRABBABLE: ObjectKind[] = ['crate', 'cell', 'teleporter', 'repair', 'box'];
 /** Stałe miejsca maszyn w pokoju startowym. */
 export const INSTALL_SPOT: Record<'teleporter' | 'repair', { x: number; y: number }> = {
   teleporter: { x: 4, y: 2.5 },
@@ -101,6 +107,7 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
       gate: null,
       objects: [],
       medkit: false,
+      exit: null,
     };
     rooms.push(r);
     byPos.set(key(gx, gy), r);
@@ -142,6 +149,10 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
   }
   const goal = rooms[rooms.length - 1];
   goal.goal = true;
+  // Grodź końcowa: strona bez drzwi, najlepiej bez sąsiedniego pokoju na siatce.
+  const exitOptions = SIDES.filter((s) => !goal.doors[s]);
+  const clearSides = exitOptions.filter((s) => !byPos.has(key(goal.gx + STEP[s][0], goal.gy + STEP[s][1])));
+  goal.exit = pick(rng, clearSides.length ? clearSides : exitOptions);
 
   // 2. Odnogi (sekrety, łup) doczepione do ścieżki i do siebie — nie do celu.
   let guard = 0;
@@ -190,6 +201,9 @@ export function generateFloor(seed: string, opts: GenOptions = {}): FloorMap {
     chosen.padPos = padSpot(rng, chosen);
   }
 
+  // Pokój startowy ma zawsze aktywny pad na środku (odrodzenie i teleport).
+  rooms[0].padPos = { x: ROOM_COLS / 2, y: ROOM_ROWS / 2 };
+
   // 5. Fabuła i zagadki zależne od podrozdziału.
   placeStoryAndPuzzles(rng, rooms, spineLen, opts.subchapter ?? 1);
 
@@ -212,7 +226,7 @@ function freeSpot(rng: Rng, r: MapRoom, minDoor = 3.5): { x: number; y: number }
     if (doors.some((d) => Math.hypot(d.x - x, d.y - y) < minDoor)) continue;
     if (r.padPos && Math.hypot(r.padPos.x - x, r.padPos.y - y) < 2.5) continue;
     if (r.objects.some((o) => o.kind !== 'laser' && Math.hypot(o.x - x, o.y - y) < 2.2)) continue;
-    if (r.objects.some((o) => o.kind === 'laser' && Math.abs(o.x - x) < 1.5)) continue;
+    if (r.objects.some((o) => o.kind === 'laser' && distToSegment({ x, y }, o, { x: o.x2!, y: o.y2! }) < 1.5)) continue;
     return { x, y };
   }
   return { x: 9.5, y: 5 };
@@ -288,10 +302,18 @@ function placeStoryAndPuzzles(rng: Rng, rooms: MapRoom[], spineLen: number, sub:
     const forward = spine[room.id + 1];
     room.gate = { side: sideBetween(room, forward), kind };
     if (kind === 'switches') {
-      const order = [0, 1, 2].sort(() => rng() - 0.5);
-      for (let i = 0; i < 3; i++) room.objects.push({ kind: 'switch', symbol: i, ...freeSpot(rng, room, 2.5) });
+      // Coraz trudniej: 3 przełączniki w podrozdziale 1, 4 w 2., 5 dalej.
+      const n = Math.min(5, 2 + sub);
+      const order = Array.from({ length: n }, (_, i) => i).sort(() => rng() - 0.5);
+      for (let i = 0; i < n; i++) room.objects.push({ kind: 'switch', symbol: i, ...freeSpot(rng, room, 2.5) });
       // Tablica z kolejnością na dolnej ścianie (po prawej; lewą stronę zajmuje opis HUD).
-      room.objects.push({ kind: 'code', order, x: 14.5, y: ROOM_ROWS + 0.37 });
+      // Od podrozdziału 2 wisi w innym pokoju (przed bramą).
+      let codeHost = room;
+      if (sub >= 2) {
+        const reach = reachableBefore(rooms, room).filter((r) => r.id !== room.id && r.id !== 0);
+        if (reach.length) codeHost = pick(rng, reach);
+      }
+      codeHost.objects.push({ kind: 'code', order, forRoom: room.id, x: 14.5, y: ROOM_ROWS + 0.37 });
     } else if (kind === 'plate') {
       const plate = freeSpot(rng, room);
       room.objects.push({ kind: 'plate', ...plate });
@@ -316,12 +338,40 @@ function placeStoryAndPuzzles(rng: Rng, rooms: MapRoom[], spineLen: number, sub:
     }
   }
 
-  // Kurtyny laserowe w kilku pokojach bez zagadek i fabuły.
-  const free = rooms.filter((r) => r.id !== 0 && !r.gate && !r.objects.length && !r.pad);
+  // Skrzynie do rozbicia lub przeniesienia: 0–2 w zwykłych pokojach.
+  for (const r of rooms) {
+    if (r.id === 0 || r.goal) continue;
+    for (let k = 0; k < 2; k++) if (rng() < 0.4) r.objects.push({ kind: 'box', ...freeSpot(rng, r, 3) });
+  }
+
+  // Kurtyny laserowe w kilku pokojach bez zagadek i fabuły: odcinki między dwoma emiterami,
+  // w dowolnym kierunku, z dala od drzwi i środka pokoju.
+  const free = rooms.filter((r) => r.id !== 0 && !r.gate && !r.objects.some((o) => o.kind !== 'box') && !r.pad);
   for (let i = 0; i < Math.min(3, free.length); i++) {
     const r = free.splice(Math.floor(rng() * free.length), 1)[0];
-    r.objects.push({ kind: 'laser', x: pick(rng, [6.5, 12.5]), y: 0, period: 3200, phase: Math.floor(rng() * 3200) });
+    const n = rng() < 0.4 ? 2 : 1;
+    for (let k = 0; k < n; k++) {
+      const seg = laserSegment(rng, r);
+      if (seg) r.objects.push({ kind: 'laser', ...seg, period: 3200, phase: Math.floor(rng() * 3200) });
+    }
   }
+}
+
+function laserSegment(rng: Rng, r: MapRoom) {
+  const doors = (Object.keys(r.doors) as Side[]).filter((s) => r.doors[s]).map(doorPoint);
+  const center = { x: ROOM_COLS / 2, y: ROOM_ROWS / 2 };
+  for (let i = 0; i < 200; i++) {
+    const a = { x: randInt(rng, 15, 175) / 10, y: randInt(rng, 12, 88) / 10 };
+    const angle = pick(rng, [0, Math.PI / 2, Math.PI / 4, -Math.PI / 4, rng() * Math.PI]);
+    const len = 3 + rng() * 4.5;
+    const b = { x: a.x + Math.cos(angle) * len, y: a.y + Math.sin(angle) * len };
+    if (b.x < 1 || b.x > ROOM_COLS - 1 || b.y < 0.8 || b.y > ROOM_ROWS - 0.8) continue;
+    if (doors.some((d) => distToSegment(d, a, b) < 2.6)) continue;
+    if (distToSegment(center, a, b) < 1.6) continue;
+    if (r.objects.some((o) => o.kind === 'laser' && distToSegment(o, a, b) < 1.5)) continue;
+    return { x: a.x, y: a.y, x2: Math.round(b.x * 10) / 10, y2: Math.round(b.y * 10) / 10 };
+  }
+  return null;
 }
 
 /** Miejsce padu: z dala od drzwi i nie zawsze na środku pokoju. */
@@ -353,7 +403,7 @@ function spawnFor(rng: Rng, r: MapRoom, maxDepth: number): [EnemyKind, number, n
     if (entries.some((p) => Math.hypot(p.x - x, p.y - y) < 4)) continue;
     if (r.padPos && Math.hypot(r.padPos.x - x, r.padPos.y - y) < 2.5) continue;
     if (r.objects.some((o) => o.kind !== 'laser' && o.kind !== 'code' && Math.hypot(o.x - x, o.y - y) < 2)) continue;
-    if (r.objects.some((o) => o.kind === 'laser' && Math.abs(o.x - x) < 1.2)) continue;
+    if (r.objects.some((o) => o.kind === 'laser' && distToSegment({ x, y }, o, { x: o.x2!, y: o.y2! }) < 1.2)) continue;
     if (out.some(([, ox, oy]) => Math.hypot(ox - x, oy - y) < 1.5)) continue;
     out.push([rng() < 0.6 ? 'welder' : 'scraper', x, y]);
   }

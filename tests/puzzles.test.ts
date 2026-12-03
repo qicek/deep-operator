@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generateFloor, neighborOf, reachableBefore } from '../src/logic/mapgen';
+import { distToSegment } from '../src/logic/types';
 
 describe('fabuła i zagadki na mapie', () => {
   it('podrozdział 1: chwytak, pewny med-kit, przełączniki i karta-klucz', () => {
@@ -35,12 +36,28 @@ describe('fabuła i zagadki na mapie', () => {
           expect(reachableBefore(m.rooms, room).map((r) => r.id)).toContain(host.id);
         }
         if (room.gate!.kind === 'switches') {
-          expect(room.objects.filter((o) => o.kind === 'switch')).toHaveLength(3);
-          expect(room.objects.find((o) => o.kind === 'code')!.order!.slice().sort()).toEqual([0, 1, 2]);
+          // Podrozdział 2: 4 przełączniki, tablica w innym pokoju osiągalnym przed bramą.
+          expect(room.objects.filter((o) => o.kind === 'switch')).toHaveLength(4);
+          const host = m.rooms.find((r) => r.objects.some((o) => o.kind === 'code' && o.forRoom === room.id))!;
+          expect(host.objects.find((o) => o.kind === 'code')!.order!.slice().sort()).toEqual([0, 1, 2, 3]);
+          expect(reachableBefore(m.rooms, room).map((r) => r.id)).toContain(host.id);
         }
         if (room.gate!.kind === 'plate') {
           expect(room.objects.some((o) => o.kind === 'crate')).toBe(true);
           expect(room.objects.some((o) => o.kind === 'plate')).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('lasery: odcinki 3–7,5 pola z dala od drzwi i środka pokoju', () => {
+    for (let i = 0; i < 50; i++) {
+      for (const r of generateFloor(`laser-${i}`, { subchapter: 2 }).rooms) {
+        for (const o of r.objects.filter((o) => o.kind === 'laser')) {
+          const len = Math.hypot(o.x2! - o.x, o.y2! - o.y);
+          expect(len).toBeGreaterThan(2.9);
+          expect(len).toBeLessThan(7.6);
+          expect(distToSegment({ x: 9.5, y: 5 }, o, { x: o.x2!, y: o.y2! })).toBeGreaterThanOrEqual(1.5);
         }
       }
     }
@@ -51,10 +68,21 @@ describe('fabuła i zagadki na mapie', () => {
     for (const r of m.rooms) {
       for (const [, x, y] of r.spawn) {
         for (const o of r.objects) {
-          if (o.kind === 'laser') expect(Math.abs(o.x - x)).toBeGreaterThanOrEqual(1.2);
+          if (o.kind === 'laser') expect(distToSegment({ x, y }, o, { x: o.x2!, y: o.y2! })).toBeGreaterThanOrEqual(1.2);
           else if (o.kind !== 'code') expect(Math.hypot(o.x - x, o.y - y)).toBeGreaterThanOrEqual(2);
         }
       }
+    }
+  });
+});
+
+describe('grodź końcowa', () => {
+  it('pokój celu ma grodź po stronie bez drzwi', () => {
+    for (let i = 0; i < 100; i++) {
+      const m = generateFloor(`exit-${i}`, { subchapter: 1 });
+      const g = m.rooms[m.goalId];
+      expect(g.exit).not.toBeNull();
+      expect(g.doors[g.exit!]).toBe(false);
     }
   });
 });

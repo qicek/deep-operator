@@ -17,7 +17,21 @@ export type Special =
   | 'targetStrongest'
   | 'doubleSalvo';
 
-export type WeaponItem = { id: string; cat: 'weapon'; type: WeaponType; tier: Tier; rarity: Rarity; specials: Special[] };
+export type WeaponItem = {
+  id: string;
+  cat: 'weapon';
+  type: WeaponType;
+  tier: Tier;
+  rarity: Rarity;
+  specials: Special[];
+  /** Jakość 0–100 (50 = standard): obrażenia ±15% i cena. */
+  quality?: number;
+};
+
+/** Mnożnik obrażeń z jakości: 0 → 0,85, 50 → 1,00, 100 → 1,15. */
+export const qualityDamage = (q = 50) => 0.85 + 0.003 * q;
+/** Mnożnik ceny z jakości: 0 → 0,7, 50 → 1,0, 100 → 1,3. */
+export const qualityPrice = (q = 50) => 0.7 + 0.006 * q;
 export type UpgradeItem = {
   id: string;
   cat: 'upgrade';
@@ -71,7 +85,7 @@ export function weaponStats(w: WeaponItem, damageMult = 1): WeaponStats {
   const base = WEAPON_BASE[w.type];
   return {
     type: w.type,
-    damage: round1(base.damage * TIER_DAMAGE[w.tier] * damageMult),
+    damage: round1(base.damage * TIER_DAMAGE[w.tier] * qualityDamage(w.quality) * damageMult),
     rate: round1(base.rate * TIER_RATE[w.tier]),
     pierces: w.type === 'pierce' ? PIERCES_BY_TIER[w.tier] : 0,
     range: w.type === 'nova' ? NOVA_RANGE_BY_TIER[w.tier] : w.type === 'spread' ? SPREAD.range : 30,
@@ -154,7 +168,10 @@ export function itemValue(i: Item): number {
   const base = [0, 450, 1500, 4000][i.tier];
   const r = { common: 1, rare: 1.5, unique: 2.5 }[i.rarity];
   const dur = i.cat === 'upgrade' && i.type === 'plate' ? (i.durability ?? 1) : 1;
-  return Math.round((base * r * dur) / 10) * 10;
+  const q = i.cat === 'weapon' ? qualityPrice(i.quality) : 1;
+  // Każda umiejętność specjalna podnosi cenę ponad samą rzadkość.
+  const sp = i.cat === 'weapon' ? 1 + 0.1 * i.specials.length : 1;
+  return Math.round((base * r * dur * q * sp) / 10) * 10;
 }
 
 /** Linie opisu przedmiotu: [etykieta, wartość]. */
@@ -162,6 +179,7 @@ export function describe(i: Item, damageMult = 1): [string, string][] {
   const lines: [string, string][] = [['Rzadkość', RARITY_NAMES[i.rarity]]];
   if (i.cat === 'weapon') {
     const s = weaponStats(i, damageMult);
+    lines.push(['Jakość', `${i.quality ?? 50} / 100`]);
     lines.push(['Obrażenia', i.type === 'spread' ? `${SPREAD.pellets} × ${s.damage}` : `${s.damage}`]);
     lines.push(['Strzałów/s', `${s.rate}`]);
     if (i.type === 'pierce') lines.push(['Przebicia', `${s.pierces}`]);
@@ -190,8 +208,8 @@ export function describe(i: Item, damageMult = 1): [string, string][] {
 let counter = 0;
 export const newId = () => `i${Date.now().toString(36)}${(counter++).toString(36)}`;
 
-export function makeWeapon(type: WeaponType, tier: Tier = 1, rarity: Rarity = 'common', specials: Special[] = []): WeaponItem {
-  return { id: newId(), cat: 'weapon', type, tier, rarity, specials };
+export function makeWeapon(type: WeaponType, tier: Tier = 1, rarity: Rarity = 'common', specials: Special[] = [], quality = 50): WeaponItem {
+  return { id: newId(), cat: 'weapon', type, tier, rarity, specials, quality };
 }
 export function makeUpgrade(type: UpgradeType, tier: Tier = 1, rarity: Rarity = 'common', durability?: number): UpgradeItem {
   return { id: newId(), cat: 'upgrade', type, tier, rarity, ...(type === 'plate' ? { durability: durability ?? 1 } : {}) };
@@ -261,7 +279,8 @@ export function rollItem(rng: Rng, c: RollContext): Item {
     for (let i = 0; i < n && pool.length; i++) specials.push(pool.splice(Math.floor(rng() * pool.length), 1)[0]);
     // Dwa przeciwne tryby celowania się wykluczają.
     if (specials.includes('targetWeakest') && specials.includes('targetStrongest')) specials.pop();
-    return makeWeapon(type, tier, rarity, specials);
+    // Jakość losowa 0–100 (równomiernie): znalezione bronie tego samego typu różnią się mocą.
+    return makeWeapon(type, tier, rarity, specials, Math.round(rng() * 100));
   }
   const type = weighted(rng, c.upgrades ? UPGRADE_WEIGHTS.filter(([t]) => c.upgrades!.includes(t)) : UPGRADE_WEIGHTS);
   // Znaleziona płyta bywa uszkodzona.

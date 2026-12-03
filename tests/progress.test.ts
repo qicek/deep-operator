@@ -88,7 +88,7 @@ describe('postęp', () => {
     expect(loadRun(store)).toEqual(s);
     clearRun(store);
     expect(loadRun(store)).toBeNull();
-    store.setItem('deep-operator/run/v3', '{zepsute');
+    store.setItem('deep-operator/run/v4', '{zepsute');
     expect(loadRun(store)).toBeNull();
   });
 });

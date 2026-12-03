@@ -3,40 +3,46 @@ import type { Rect } from './types';
 
 export type Side = 'n' | 'e' | 's' | 'w';
 export type Neighbors = Record<Side, boolean>;
-export type Door = { side: Side; center: number; width: number };
+export type Door = { side: Side; center: number; width: number; exit?: boolean };
+
+/** Szerokość grodzi końcowej (wyjście z podrozdziału). */
+export const EXIT_WIDTH = 4;
 export type Room = { cols: number; rows: number; doors: Door[]; walls: Rect[] };
 
 /**
  * Pokój w układzie pól: podłoga od (0,0) do (19,10), ściany na zewnątrz podłogi.
  * Drzwi (2 pola) na środku boku, tylko tam, gdzie jest sąsiad.
  */
-export function buildRoom(neighbors: Neighbors): Room {
+export function buildRoom(neighbors: Neighbors, exit: Side | null = null): Room {
   const cols = ROOM_COLS;
   const rows = ROOM_ROWS;
   const doors: Door[] = [];
   const walls: Rect[] = [];
 
+  const widthFor = (side: Side) => (side === exit ? EXIT_WIDTH : DOOR_WIDTH);
   const horizontal = (side: 'n' | 's', y: number) => {
-    const has = neighbors[side];
+    const has = neighbors[side] || exit === side;
     const c = cols / 2;
     if (!has) {
       walls.push({ x: -WALL, y, w: cols + 2 * WALL, h: WALL });
       return;
     }
-    doors.push({ side, center: c, width: DOOR_WIDTH });
-    walls.push({ x: -WALL, y, w: c - DOOR_WIDTH / 2 + WALL, h: WALL });
-    walls.push({ x: c + DOOR_WIDTH / 2, y, w: cols - c - DOOR_WIDTH / 2 + WALL, h: WALL });
+    const dw = widthFor(side);
+    doors.push({ side, center: c, width: dw, ...(exit === side ? { exit: true } : {}) });
+    walls.push({ x: -WALL, y, w: c - dw / 2 + WALL, h: WALL });
+    walls.push({ x: c + dw / 2, y, w: cols - c - dw / 2 + WALL, h: WALL });
   };
   const vertical = (side: 'e' | 'w', x: number) => {
-    const has = neighbors[side];
+    const has = neighbors[side] || exit === side;
     const c = rows / 2;
     if (!has) {
       walls.push({ x, y: 0, w: WALL, h: rows });
       return;
     }
-    doors.push({ side, center: c, width: DOOR_WIDTH });
-    walls.push({ x, y: 0, w: WALL, h: c - DOOR_WIDTH / 2 });
-    walls.push({ x, y: c + DOOR_WIDTH / 2, w: WALL, h: rows - c - DOOR_WIDTH / 2 });
+    const dw = widthFor(side);
+    doors.push({ side, center: c, width: dw, ...(exit === side ? { exit: true } : {}) });
+    walls.push({ x, y: 0, w: WALL, h: c - dw / 2 });
+    walls.push({ x, y: c + dw / 2, w: WALL, h: rows - c - dw / 2 });
   };
 
   horizontal('n', -WALL);

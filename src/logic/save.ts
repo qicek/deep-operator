@@ -1,7 +1,7 @@
 import type { RunState } from './progress';
 
 // v3: zagadki, fabuła i sklep — starsze zapisy są pomijane.
-export const SAVE_KEY = 'deep-operator/run/v3';
+export const SAVE_KEY = 'deep-operator/run/v4';
 
 export type Storage = { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void };
 

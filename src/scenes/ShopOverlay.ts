@@ -134,11 +134,13 @@ export class ShopOverlay {
     this.buttons = [];
     const L = this.layout;
     const t = L.tile;
-    const x0 = L.leftPanel ? L.leftPanel.x : L.room.x;
-    const x1 = L.rightPanel ? L.rightPanel.x + L.rightPanel.w : L.room.x + L.room.w;
-    const y0 = L.topBar ? L.topBar.y : L.room.y;
+    // Okno w obszarze pokoju (jak mapa): boczne przyciski zostają widoczne, rogi ekranu nie ucinają treści.
+    const x0 = L.room.x;
+    const x1 = L.room.x + L.room.w;
+    const y0 = L.room.y;
     const y1 = L.room.y + L.room.h;
-    g.fillStyle(0x03111a, 1).fillRect(0, 0, this.scene.scale.width, this.scene.scale.height);
+    g.fillStyle(0x03111a, 1).fillRoundedRect(x0, y0, x1 - x0, y1 - y0, t * 0.2);
+    g.lineStyle(Math.max(2, t * 0.04), 0x2ee6d6, 0.8).strokeRoundedRect(x0, y0, x1 - x0, y1 - y0, t * 0.2);
     const pad = t * 0.2;
     const fs = t * 0.22;
 

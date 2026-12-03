@@ -67,9 +67,17 @@ describe('przedmioty', () => {
     expect(weaponStats(makeWeapon('basic', 1), 1.03).damage).toBe(5.2);
   });
 
-  it('wartość: rzadkość i uszkodzenie płyty', () => {
+  it('jakość 0–100: obrażenia ±15%, cena wg jakości', () => {
+    expect(weaponStats(makeWeapon('basic', 1, 'common', [], 0)).damage).toBe(4.3);
+    expect(weaponStats(makeWeapon('basic', 1, 'common', [], 100)).damage).toBe(5.8);
+    expect(itemValue(makeWeapon('basic', 1, 'common', [], 0))).toBe(320);
+    expect(itemValue(makeWeapon('basic', 1, 'common', [], 100))).toBe(580);
+  });
+
+  it('wartość: rzadkość, umiejętności i uszkodzenie płyty', () => {
     expect(itemValue(makeWeapon('basic', 1))).toBe(450);
     expect(itemValue(makeWeapon('basic', 1, 'unique'))).toBe(1130);
+    expect(itemValue(makeWeapon('basic', 1, 'rare', ['freeze']))).toBe(740);
     expect(itemValue(makeUpgrade('plate', 1, 'common', 0.8))).toBe(360);
   });
 

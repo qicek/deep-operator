@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generateFloor, INSTALL_SPOT, neighborOf } from '../src/logic/mapgen';
-import { carrySpeed, drop, emptyWorld, gateOn, grab, objectsIn, touch } from '../src/logic/world';
+import { breakBox, carrySpeed, codeFor, drop, emptyWorld, gateOn, grab, objectsIn, touch } from '../src/logic/world';
 
 const m1 = generateFloor('world-1', { subchapter: 1 });
 const m2 = generateFloor('world-2', { subchapter: 2 });
@@ -32,11 +32,11 @@ describe('świat: chwytak, maszyny, zagadki', () => {
 
   it('przełączniki: zła kolejność zeruje, dobra rozwiązuje', () => {
     const room = m1.rooms.find((r) => r.gate?.kind === 'switches')!;
-    const order = room.objects.find((o) => o.kind === 'code')!.order!;
+    const order = codeFor(m1, room.id)!.order!;
     const sw = (sym: number) => objectsIn(m1, w, room.id).find((x) => x.obj.kind === 'switch' && x.obj.symbol === sym)!;
     let w = emptyWorld();
     let r = touch(m1, w, room.id, sw(order[1]));
-    expect(r.ev).toEqual({ kind: 'switch-wrong' });
+    expect(r.ev).toEqual({ kind: 'switch-wrong', spawn: 0 });
     w = r.w;
     for (const sym of order) {
       r = touch(m1, w, room.id, sw(sym));
@@ -78,5 +78,21 @@ describe('świat: chwytak, maszyny, zagadki', () => {
       d = drop(m2, w, cellGate.id, socket.x, socket.y);
       expect(d.ev).toEqual({ kind: 'solved', gateRoom: cellGate.id });
     }
+  });
+});
+
+describe('skrzynie', () => {
+  it('rozbita skrzynia znika z pokoju', () => {
+    const r = m2.rooms.find((x) => x.objects.some((o) => o.kind === 'box'))!;
+    const box = objectsIn(m2, emptyWorld(), r.id).find((x) => x.obj.kind === 'box')!;
+    const w = breakBox(emptyWorld(), box.key);
+    expect(objectsIn(m2, w, r.id).some((x) => x.key === box.key)).toBe(false);
+  });
+
+  it('zła kolejność przy 4 przełącznikach wypuszcza wroga', () => {
+    const room = m2.rooms.find((r) => r.gate?.kind === 'switches')!;
+    const order = codeFor(m2, room.id)!.order!;
+    const wrong = objectsIn(m2, emptyWorld(), room.id).find((x) => x.obj.kind === 'switch' && x.obj.symbol === order[1])!;
+    expect(touch(m2, emptyWorld(), room.id, wrong).ev).toEqual({ kind: 'switch-wrong', spawn: 1 });
   });
 });
