@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/deep-operator/',
+  // Ścieżki względne: działa i na GitHub Pages, i w aplikacji Android (Capacitor).
+  base: './',
   build: { chunkSizeWarningLimit: 2000 },
 });

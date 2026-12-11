@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DEEP OPERATOR</string>
+    <string name="title_activity_main">DEEP OPERATOR</string>
+    <string name="package_name">pl.qicek.deepoperator</string>
+    <string name="custom_url_scheme">pl.qicek.deepoperator</string>
+</resources>

@@ -1,0 +1,8 @@
+{
+  "appId": "pl.qicek.deepoperator",
+  "appName": "DEEP OPERATOR",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#05101a"
+  }
+}
