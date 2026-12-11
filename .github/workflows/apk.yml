@@ -25,13 +25,17 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
       - run: npm ci
       - run: npm test
       - run: npm run build
       - run: npx cap sync android
       - name: Gradle assembleDebug
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          # Maven Central bywa przeciążony (błąd 429) — do 3 prób.
+          for i in 1 2 3; do ./gradlew assembleDebug --no-daemon && break; [ $i = 3 ] && exit 1; sleep 30; done
       - name: Publish release with APK
         env:
           GH_TOKEN: ${{ github.token }}
