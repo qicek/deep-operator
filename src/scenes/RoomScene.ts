@@ -22,7 +22,11 @@ import { MenuOverlay } from './MenuOverlay';
 import { RepairOverlay } from './RepairOverlay';
 import { ShopOverlay } from './ShopOverlay';
 import { readSafeInsets } from './safeArea';
-import { sfx } from './sfx';
+import { audio } from '../audio/engine';
+import { drawDrone, drawEnemy, type DroneKind } from '../art/sprites';
+import { chosenDrone } from './MenuScene';
+import { music } from '../audio/music';
+import { play, shotSound } from '../audio/sfx';
 
 type Shot = {
   kind: ProjKind | 'enemy';
@@ -95,6 +99,7 @@ export class RoomScene extends Phaser.Scene {
   private pendingRespawn: number | null = null;
   private completedAt = 0;
 
+  private droneKind: DroneKind = 'scout';
   private stats = DRONES.scout;
   private speed = SPEED_BY_STAT[DRONES.scout.Pr];
   private guns: (Gun | null)[] = [];
@@ -133,6 +138,23 @@ export class RoomScene extends Phaser.Scene {
   }
 
   create() {
+    // Ta sama instancja sceny wraca po wyjściu do menu — zerujemy stan chwilowy.
+    this.tele = null;
+    this.pendingRespawn = null;
+    this.lastFrame = 0;
+    this.deadUntil = 0;
+    this.hurtUntil = 0;
+    this.shots = [];
+    this.rings = [];
+    this.blasts = [];
+    this.coins = [];
+    this.scrap = [];
+    this.enemies = [];
+    this.live = [];
+    this.introAt = 0;
+    this.droneKind = chosenDrone();
+    this.stats = DRONES[this.droneKind];
+    this.speed = SPEED_BY_STAT[this.stats.Pr];
     this.staticG = this.add.graphics();
     this.dynG = this.add.graphics().setDepth(10);
     this.droneG = this.add.graphics().setDepth(11);
@@ -162,9 +184,24 @@ export class RoomScene extends Phaser.Scene {
     this.input.on('pointerupoutside', up);
 
     // Aplikacja w tle: Phaser sam wstrzymuje pętlę gry; zerujemy drążki.
-    this.game.events.on(Phaser.Core.Events.HIDDEN, () => this.sticks.reset());
-    this.game.events.on(Phaser.Core.Events.VISIBLE, () => (this.lastFrame = 0));
-    this.scale.on(Phaser.Scale.Events.RESIZE, () => this.relayout());
+    const onHidden = () => {
+      this.sticks.reset();
+      void audio.ctx?.suspend();
+    };
+    const onVisible = () => {
+      this.lastFrame = 0;
+      void audio.ctx?.resume();
+    };
+    const onResize = () => this.relayout();
+    this.game.events.on(Phaser.Core.Events.HIDDEN, onHidden);
+    this.game.events.on(Phaser.Core.Events.VISIBLE, onVisible);
+    this.scale.on(Phaser.Scale.Events.RESIZE, onResize);
+    // Scena bywa uruchamiana ponownie (powrót z menu) — sprzątamy nasłuchy.
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.game.events.off(Phaser.Core.Events.HIDDEN, onHidden);
+      this.game.events.off(Phaser.Core.Events.VISIBLE, onVisible);
+      this.scale.off(Phaser.Scale.Events.RESIZE, onResize);
+    });
 
     this.relayout();
     // Autozapis: wracamy dokładnie tam, gdzie gracz skończył.
@@ -313,13 +350,7 @@ export class RoomScene extends Phaser.Scene {
     const t = this.layout.tile;
     const r = DRONE_RADIUS * t;
     g.clear();
-    g.fillStyle(C.droneDark, 1).fillCircle(0, 0, r);
-    g.lineStyle(Math.max(1, t * 0.04), C.drone, 1).strokeCircle(0, 0, r);
-    // Korpus i dwa działka skierowane w stronę celowania (oś +x).
-    g.fillStyle(0x9fb3b8, 1).fillRect(-r * 0.5, -r * 0.45, r * 1.0, r * 0.9);
-    g.fillStyle(C.drone, 1).fillRect(r * 0.3, -r * 0.6, r * 0.9, r * 0.22);
-    g.fillRect(r * 0.3, r * 0.38, r * 0.9, r * 0.22);
-    g.fillStyle(0x0b2a3a, 1).fillRect(-r * 0.15, -r * 0.12, r * 0.45, r * 0.24);
+    drawDrone(g, r, this.droneKind);
   }
 
   // ---------- pokoje ----------
@@ -381,7 +412,7 @@ export class RoomScene extends Phaser.Scene {
       this.vitals = { ...this.vitals, shield: Math.min(this.vitals.maxShield, this.vitals.shield + add) };
       this.popup(`+${add} tarczy`, -1.2, '#3aa8ff');
       this.shieldFx = now;
-      sfx.play('shield');
+      play('shield');
     }
     if (this.run.level !== before) this.syncDrone();
     // Łup: najwyżej jeden przedmiot na pokój (cel = pewny łup), tylko za pierwsze wyczyszczenie.
@@ -396,7 +427,10 @@ export class RoomScene extends Phaser.Scene {
     }
     this.saveVitals();
     if (r.xp) this.popup(`+${r.xp} EXP`, -0.9, '#8fe3ff');
-    if (r.levelsGained) this.hud.showToast(`AWANS! Poziom ${this.run.level}`, now);
+    if (r.levelsGained) {
+      this.hud.showToast(`AWANS! Poziom ${this.run.level}`, now);
+      play('levelup');
+    }
     else if (wasPad) this.hud.showToast('Pad aktywny — teleport i odrodzenie z mapy', now);
     if (this.mapRoom.goal) this.hud.showToast('Grodź końcowa otwarta — przejdź, żeby iść dalej', now);
   }
@@ -417,7 +451,7 @@ export class RoomScene extends Phaser.Scene {
   // ---------- wejście ----------
 
   private onDown(p: Phaser.Input.Pointer) {
-    sfx.unlock();
+    audio.unlock();
     const id = this.hud.hit(p.x, p.y);
     if (id) {
       this.onButton(id);
@@ -431,7 +465,7 @@ export class RoomScene extends Phaser.Scene {
         this.mapView.hide();
         this.sticks.reset();
         this.tele = { target: a.roomId, phase: 'out', t0: this.time.now };
-        sfx.play('teleport');
+        play('teleport');
       }
       return;
     }
@@ -452,15 +486,27 @@ export class RoomScene extends Phaser.Scene {
         this.saveVitals();
         this.repair.hide();
         this.repair.show(this.layout, this.vitals, this.run.cash, 'Gotowe! Bzzt. Pancerz jak nowy. No, prawie.');
+        play('repair');
       }
       return;
     }
     if (this.menu.open) {
       const a = this.menu.hit(p.x, p.y);
       if (a === 'close') this.menu.hide();
+      if (a === 'main-menu') {
+        this.saveVitals();
+        music.play('menu');
+        this.scene.start('menu', { skipBoot: true });
+        return;
+      }
       if (a === 'sound') {
-        const on = sfx.toggle();
-        this.menu.setSound(on);
+        audio.set('sfx', audio.settings.sfx > 0 ? 0 : 0.8);
+        this.menu.setSound(audio.settings.sfx > 0, audio.settings.music > 0);
+        return;
+      }
+      if (a === 'music') {
+        audio.set('music', audio.settings.music > 0 ? 0 : 0.6);
+        this.menu.setSound(audio.settings.sfx > 0, audio.settings.music > 0);
         return;
       }
       if (a === 'test-sub3') {
@@ -541,6 +587,7 @@ export class RoomScene extends Phaser.Scene {
 
   private onButton(id: ButtonId) {
     const now = this.time.now;
+    play('ui_click');
     this.sticks.reset();
     this.shop.hide();
     this.repair.hide();
@@ -552,7 +599,7 @@ export class RoomScene extends Phaser.Scene {
     } else if (id === 'menu') {
       this.mapView.hide();
       if (this.menu.open) this.menu.hide();
-      else this.menu.show(this.layout, sfx.enabled);
+      else this.menu.show(this.layout, audio.settings.sfx > 0, audio.settings.music > 0);
     } else if (id === 'goals') {
       const w = this.run.world;
       const goals =
@@ -645,6 +692,7 @@ export class RoomScene extends Phaser.Scene {
     }
     if (this.overlay.visible) this.overlay.setVisible(false);
 
+    music.play(this.roomState.doorsLocked ? 'combat' : 'calm');
     this.updateDoors(dt);
     this.updateObjects(now);
     this.moveDrone(dt);
@@ -733,6 +781,7 @@ export class RoomScene extends Phaser.Scene {
 
   /** Rozbita skrzynia: gotówka, przedmiot, pułapka (robot) albo nic. */
   private smashBox(o: LiveObject, now: number) {
+    play('box');
     this.run = { ...this.run, world: breakBox(this.run.world, o.key) };
     this.live = this.live.filter((x) => x.key !== o.key);
     for (let i = 0; i < 4; i++) {
@@ -789,7 +838,7 @@ export class RoomScene extends Phaser.Scene {
       const r = drop(this.map, w, this.run.roomId, front.x, front.y);
       this.run = { ...this.run, world: r.w };
       if (r.ev?.kind === 'installed') {
-        sfx.play('solved');
+        play('solved');
         this.dialog.say(
           'TOSIA',
           r.ev.machine === 'teleporter'
@@ -812,7 +861,7 @@ export class RoomScene extends Phaser.Scene {
   }
 
   private onSolved(_gateRoom: number, now: number) {
-    sfx.play('solved');
+    play('solved');
     this.run = { ...this.run, shopRefresh: this.run.shopRefresh + 1 };
     this.hud.showToast('Zagadka rozwiązana — przejście otwarte!', now);
     this.drawStatic();
@@ -830,7 +879,7 @@ export class RoomScene extends Phaser.Scene {
         const r = touch(this.map, this.run.world, this.run.roomId, o);
         this.run = { ...this.run, world: r.w };
         if (r.ev?.kind === 'grabber') {
-          sfx.play('pickup');
+          play('pickup');
           this.dialog.say('TOSIA', 'Chwytak odzyskany! Działa tylko w pokojach bez wrogów — tak, to dla twojego bezpieczeństwa. Przycisk CHWYTAK po prawej.');
         }
         if (r.ev?.kind === 'card') {
@@ -848,7 +897,7 @@ export class RoomScene extends Phaser.Scene {
           if (r.ev?.kind === 'switch-wrong') {
             this.hud.showToast(r.ev.spawn ? 'Zła kolejność! AI wysyła roboty' : 'Zła kolejność — sprawdź tablicę z symbolami', now);
             if (r.ev.spawn) this.spawnAmbush(r.ev.spawn);
-            sfx.play('wrong');
+            play('wrong');
           }
           if (r.ev?.kind === 'solved') this.onSolved(r.ev.gateRoom, now);
           saveRun(window.localStorage, this.run);
@@ -887,8 +936,13 @@ export class RoomScene extends Phaser.Scene {
         if (d < 1.2 && this.machineArmed[m]) {
           this.machineArmed[m] = false;
           this.sticks.reset();
-          if (m === 'teleporter') this.shop.show(this.layout, this.run);
-          else this.repair.show(this.layout, this.vitals, this.run.cash);
+          if (m === 'teleporter') {
+            this.shop.show(this.layout, this.run);
+            play('shop');
+          } else {
+            this.repair.show(this.layout, this.vitals, this.run.cash);
+            play('czoko');
+          }
         }
       }
     }
@@ -913,7 +967,7 @@ export class RoomScene extends Phaser.Scene {
       const want = !this.sideLocked(d.side) && (dist < 2.4 || (isOpen && dist < 3.2)) ? 1 : 0;
       const step = (dt / 1000) * 4;
       const cur = this.doorOpen[d.side];
-      if (cur === 0 && want === 1) sfx.play('door');
+      if (cur === 0 && want === 1) play('door');
       this.doorOpen[d.side] = want === 1 ? Math.min(1, cur + step) : Math.max(0, cur - step);
     }
   }
@@ -1141,7 +1195,7 @@ export class RoomScene extends Phaser.Scene {
     this.guns.forEach((gun, slot) => {
       if (!gun) return;
       const shots = gun.fire(now, aim, mult);
-      if (shots.length) sfx.play('shot');
+      if (shots.length) play(shotSound(gun.item.type));
       for (const p of shots) {
         if (p.kind === 'ring') {
           this.rings.push({ center: { ...this.pos }, r: DRONE_RADIUS, range: p.range, damage: p.damage, specials: p.specials, hitIds: [] });
@@ -1196,7 +1250,7 @@ export class RoomScene extends Phaser.Scene {
       if (shot) {
         const start = { x: e.pos.x + shot.dir.x * 0.4, y: e.pos.y + shot.dir.y * 0.4 };
         this.shots.push(this.enemyShot(start, shot.dir, shot.speed, shot.damage));
-        sfx.play('enemyShot');
+        play('enemyShot');
       }
       let cur = e;
       if (vdist(cur.pos, this.pos) < cur.radius + DRONE_RADIUS) {
@@ -1246,7 +1300,7 @@ export class RoomScene extends Phaser.Scene {
 
   /** Zniszczenie wroga: złom, gotówka i EXP (tylko w pokojach, za które należą się nagrody). */
   private killEnemy(e: Enemy) {
-    sfx.play('explode');
+    play('explode');
     this.enemies = this.enemies.filter((x) => x.uid !== e.uid);
     this.roomState.onEnemyDestroyed();
     this.lastKillPos = { x: Phaser.Math.Clamp(e.pos.x, 1, ROOM_COLS - 1), y: Phaser.Math.Clamp(e.pos.y, 1, ROOM_ROWS - 1) };
@@ -1270,7 +1324,7 @@ export class RoomScene extends Phaser.Scene {
 
   /** Trafienie wroga pociskiem / pierścieniem, z efektami umiejętności specjalnych. */
   private damageEnemy(e: Enemy, dmg: number, specials: Special[], freezeChance: number, from: Vec, now: number) {
-    sfx.play('hit');
+    play('hit');
     let cur = hitEnemy(e, dmg);
     if (cur.hp <= 0) {
       this.killEnemy(cur);
@@ -1410,7 +1464,7 @@ export class RoomScene extends Phaser.Scene {
       }
       this.run = { ...removeDrop(this.run, this.run.roomId, i), gear };
       this.popup(itemName(d.item), -1, '#ffffff');
-      sfx.play('pickup');
+      play('pickup');
       saveRun(window.localStorage, this.run);
     }
   }
@@ -1425,7 +1479,7 @@ export class RoomScene extends Phaser.Scene {
       if (d < 0.3) {
         // Gotówka jest już doliczona przy wyczyszczeniu pokoju; tu tylko efekt.
         this.popup(`+${c.value} $`);
-        sfx.play('coin');
+        play('coin');
         continue;
       }
       c.pos.x += ((this.pos.x - c.pos.x) / d) * Math.min(k, d);
@@ -1467,7 +1521,7 @@ export class RoomScene extends Phaser.Scene {
     }
     this.vitals = applyDamage(this.vitals, rest);
     this.hurtUntil = now + 120;
-    sfx.play('hurt');
+    play('hurt');
 
     // Ładunek awaryjny: wybuch, gdy pancerz spada do ok. 5%.
     const b = bonuses(this.run.gear);
@@ -1534,21 +1588,9 @@ export class RoomScene extends Phaser.Scene {
     for (const e of this.enemies) {
       const p = this.px(e.pos);
       const r = e.radius * t;
-      if (e.kind === 'welder') {
-        g.fillStyle(C.enemy, 1).fillRect(p.x - r, p.y - r, r * 2, r * 2);
-        g.lineStyle(Math.max(1, t * 0.03), 0x8a7466, 1).strokeRect(p.x - r, p.y - r, r * 2, r * 2);
-      } else {
-        g.lineStyle(Math.max(1, t * 0.04), 0x4b4f55, 1);
-        for (let i = 0; i < 3; i++) {
-          const ly = p.y - r * 0.7 + i * r * 0.7;
-          g.lineBetween(p.x - r * 1.4, ly, p.x + r * 1.4, ly);
-        }
-        g.fillStyle(e.aggro ? 0x6a5a52 : 0x50555b, 1).fillCircle(p.x, p.y, r);
-      }
+      drawEnemy(g, e.kind, p.x, p.y, r, 1, e.aggro);
       if (now < e.frozenUntil) g.lineStyle(Math.max(2, t * 0.05), 0xbfefff, 1).strokeCircle(p.x, p.y, r * 1.3);
       else if (now < e.slowUntil) g.lineStyle(Math.max(1, t * 0.03), 0x8fb8ff, 0.8).strokeCircle(p.x, p.y, r * 1.25);
-      // Czerwone oko = AI.
-      g.fillStyle(C.eye, 1).fillCircle(p.x, p.y, r * 0.28);
     }
 
     for (const s of this.shots) {

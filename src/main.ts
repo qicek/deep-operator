@@ -1,4 +1,6 @@
 import * as Phaser from 'phaser';
+import { GalleryScene } from './scenes/GalleryScene';
+import { MenuScene } from './scenes/MenuScene';
 import { RoomScene } from './scenes/RoomScene';
 
 // Rysujemy w pikselach fizycznych ekranu (ostro na telefonach), a canvas
@@ -16,7 +18,7 @@ const game = new Phaser.Game({
     zoom: 1 / dpr(),
   },
   input: { activePointers: 4 },
-  scene: [RoomScene],
+  scene: [MenuScene, RoomScene, GalleryScene],
 });
 
 function fit() {
